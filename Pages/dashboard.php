@@ -188,7 +188,7 @@ include '../Includes/sidebar.php';
                     </div>
                     <div class="icon-circle bg-primary-subtle text-primary"><i class="bi bi-people-fill fs-4"></i></div>
                 </div>
-                <div class="small text-muted mt-2">
+                <div class="small text-muted mt-2 d-flex flex-wrap gap-1">
                     <?php if ($verDocentes): ?><span class="badge bg-primary-subtle text-primary">Doc: <?= $qDocentes ?></span><?php endif; ?>
                     <?php if ($verAdmins): ?><span class="badge bg-success-subtle text-success">Adm: <?= $qAdmins ?></span><?php endif; ?>
                     <?php if ($verObreros): ?><span class="badge bg-warning-subtle text-warning-emphasis">Obr: <?= $qObreros ?></span><?php endif; ?>
@@ -267,13 +267,13 @@ include '../Includes/sidebar.php';
             <div class="card-header bg-transparent border-0 pt-3 pb-0">
                 <h6 class="fw-bold mb-0"><i class="bi bi-pie-chart-fill me-2 text-primary"></i>Distribución del Personal Activo</h6>
             </div>
-            <div class="card-body d-flex align-items-center justify-content-around flex-wrap gap-3">
+            <div class="card-body d-flex align-items-center justify-content-center justify-content-xl-around flex-wrap gap-3">
                 <?php
                 $offDoc = 25;
                 $offAdm = (125 - $pctDoc) % 100;
                 $offObr = (125 - ($pctDoc + $pctAdm)) % 100;
                 ?>
-                <div class="position-relative" style="width: 170px; height: 170px;">
+                <div class="position-relative flex-shrink-0" style="width: 155px; height: 155px;">
                     <svg viewBox="0 0 42 42" class="w-100 h-100">
                         <circle cx="21" cy="21" r="15.9154943" fill="transparent" stroke="var(--bs-secondary-bg)" stroke-width="5"></circle>
                         <?php if ($totalActivosVisibles > 0): ?>
@@ -288,22 +288,25 @@ include '../Includes/sidebar.php';
                     </div>
                 </div>
 
-                <div class="d-flex flex-column gap-2" style="min-width: 175px;">
+                <div class="d-flex flex-column gap-2 flex-grow-1" style="min-width: 225px; max-width: 300px;">
                     <?php if ($verDocentes): ?>
-                    <a href="personal.php?tipo=1" class="text-decoration-none text-body d-flex justify-content-between align-items-center p-2 rounded-3 bg-body-tertiary">
-                        <span><span class="badge bg-primary me-2">&nbsp;</span>Docentes</span><strong><?= $qDocentes ?> (<?= $pctDoc ?>%)</strong>
+                    <a href="personal.php?tipo=1" class="text-decoration-none text-body d-flex justify-content-between align-items-center gap-3 px-3 py-2 rounded-3 bg-body-tertiary">
+                        <span class="text-nowrap"><span class="badge bg-primary me-2">&nbsp;</span>Docentes</span>
+                        <strong class="text-nowrap"><?= $qDocentes ?> (<?= $pctDoc ?>%)</strong>
                     </a>
                     <?php endif; ?>
 
                     <?php if ($verAdmins): ?>
-                    <a href="personal.php?tipo=2" class="text-decoration-none text-body d-flex justify-content-between align-items-center p-2 rounded-3 bg-body-tertiary">
-                        <span><span class="badge bg-success me-2">&nbsp;</span>Administrativos</span><strong><?= $qAdmins ?> (<?= $pctAdm ?>%)</strong>
+                    <a href="personal.php?tipo=2" class="text-decoration-none text-body d-flex justify-content-between align-items-center gap-3 px-3 py-2 rounded-3 bg-body-tertiary">
+                        <span class="text-nowrap"><span class="badge bg-success me-2">&nbsp;</span>Administrativos</span>
+                        <strong class="text-nowrap"><?= $qAdmins ?> (<?= $pctAdm ?>%)</strong>
                     </a>
                     <?php endif; ?>
 
                     <?php if ($verObreros): ?>
-                    <a href="personal.php?tipo=3" class="text-decoration-none text-body d-flex justify-content-between align-items-center p-2 rounded-3 bg-body-tertiary">
-                        <span><span class="badge bg-warning me-2">&nbsp;</span>Obreros</span><strong><?= $qObreros ?> (<?= $pctObr ?>%)</strong>
+                    <a href="personal.php?tipo=3" class="text-decoration-none text-body d-flex justify-content-between align-items-center gap-3 px-3 py-2 rounded-3 bg-body-tertiary">
+                        <span class="text-nowrap"><span class="badge bg-warning me-2">&nbsp;</span>Obreros</span>
+                        <strong class="text-nowrap"><?= $qObreros ?> (<?= $pctObr ?>%)</strong>
                     </a>
                     <?php endif; ?>
                 </div>

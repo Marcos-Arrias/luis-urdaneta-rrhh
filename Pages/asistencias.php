@@ -6,11 +6,12 @@ date_default_timezone_set('America/Caracas');
 exigirAccesoVista($pdo, '/Pages/asistencias.php', 'LEER');
 $uid = $_SESSION['admin_id'] ?? 0;
 
-$puedeCrear    = tienePermisoVista($pdo, $uid, '/Pages/asistencias.php', 'CREAR');
-$puedeEditar   = tienePermisoVista($pdo, $uid, '/Pages/asistencias.php', 'EDITAR');
-$puedeEliminar = tienePermisoVista($pdo, $uid, '/Pages/asistencias.php', 'ELIMINAR');
+$puedeCrear               = tienePermisoVista($pdo, $uid, '/Pages/asistencias.php', 'CREAR');
+$puedeEditar              = tienePermisoVista($pdo, $uid, '/Pages/asistencias.php', 'EDITAR');
+$puedeEliminar            = tienePermisoVista($pdo, $uid, '/Pages/asistencias.php', 'ELIMINAR');
+$puedeConfigHorarioCierre = ($puedeEditar || tienePermisoVista($pdo, $uid, '/Pages/configuracion.php', 'CREAR'));
 
-$hora_fin_jornada = '18:00:00';
+$hora_fin_jornada = obtenerHoraFinJornada($pdo);
 $hoy = date('Y-m-d');
 $hora_actual = date('H:i:s');
 
@@ -19,18 +20,18 @@ if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fechaFiltro)) {
     $fechaFiltro = $hoy;
 }
 
-function procesarCierreAutomatico($pdo, $fechaEvaluar) {
+function procesarCierreAutomatico($pdo, $fechaEvaluar, $horaCierre = '18:00:00') {
     $diaSemana = date('N', strtotime($fechaEvaluar));
     if ($diaSemana > 5) return;
     try {
         $pdo->beginTransaction();
         $pdo->prepare("
             UPDATE asistencias 
-            SET hora_salida = '18:00:00', 
+            SET hora_salida = ?, 
                 cierre_automatico = 1, 
                 observaciones = TRIM(CONCAT(IFNULL(observaciones, ''), ' [Salida cerrada automáticamente]'))
             WHERE fecha = ? AND hora_entrada IS NOT NULL AND hora_salida IS NULL
-        ")->execute([$fechaEvaluar]);
+        ")->execute([$horaCierre, $fechaEvaluar]);
 
         $pdo->prepare("
             INSERT IGNORE INTO asistencias (personal_id, fecha, estado_asistencia, cierre_automatico, observaciones)
@@ -49,7 +50,7 @@ function procesarCierreAutomatico($pdo, $fechaEvaluar) {
 // Solo ejecutar cierre automático si el rol tiene permiso operativo y dentro de ventana reciente (últimos 7 días)
 $limitePasado = date('Y-m-d', strtotime($hoy . ' -7 days'));
 if (($puedeCrear || $puedeEditar) && $fechaFiltro >= $limitePasado && ($fechaFiltro < $hoy || ($fechaFiltro === $hoy && $hora_actual >= $hora_fin_jornada))) {
-    procesarCierreAutomatico($pdo, $fechaFiltro);
+    procesarCierreAutomatico($pdo, $fechaFiltro, $hora_fin_jornada);
 }
 
 // 2. PROCESAMIENTO POST CON VALIDACIÓN CSRF Y RBAC ESTRICTA (HTTP 403)
@@ -61,7 +62,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $pdo->beginTransaction();
 
-        if ($a === 'registro_rapido_cedula') {
+        if ($a === 'actualizar_hora_cierre') {
+            if (!$puedeConfigHorarioCierre) {
+                $pdo->rollBack(); http_response_code(403);
+                die("Acceso denegado (HTTP 403): Sin permiso para modificar la hora de fin de jornada.");
+            }
+            $nuevaHoraRaw = trim($_POST['hora_fin_jornada'] ?? '');
+            $fechaRet     = $_POST['fecha_filtro'] ?? $fechaFiltro;
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fechaRet)) $fechaRet = $hoy;
+
+            if (!preg_match('/^([01]\d|2[0-3]):([0-5]\d)(:([0-5]\d))?$/', $nuevaHoraRaw)) {
+                $pdo->rollBack();
+                header("Location: asistencias.php?fecha_filtro=" . urlencode($fechaRet) . "&msg=error_datos");
+                exit;
+            }
+            $nuevaHora = strlen($nuevaHoraRaw) === 5 ? ($nuevaHoraRaw . ':00') : $nuevaHoraRaw;
+
+            $pdo->prepare("
+                INSERT INTO configuracion_sistema (clave, valor, descripcion)
+                VALUES ('hora_fin_jornada', ?, 'Hora oficial de cierre automático de la jornada laboral')
+                ON DUPLICATE KEY UPDATE valor = VALUES(valor)
+            ")->execute([$nuevaHora]);
+
+            registrarHistorial($pdo, 'configuracion_sistema', 'ACTUALIZAR', "Actualizó la hora de fin de jornada automática a $nuevaHora.");
+            $pdo->commit();
+            header("Location: asistencias.php?fecha_filtro=" . urlencode($fechaRet) . "&msg=hora_actualizada");
+            exit;
+        }
+        elseif ($a === 'registro_rapido_cedula') {
             if (!$puedeCrear && !$puedeEditar) {
                 $pdo->rollBack(); http_response_code(403);
                 die("Acceso denegado (HTTP 403): Sin permiso para registrar asistencias.");
@@ -291,7 +319,15 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
     <div>
         <h2 class="fw-bold mb-0"><i class="bi bi-person-bounding-box me-2 text-primary"></i> Control de Asistencias</h2>
-        <p class="text-muted small mb-0">Cierre automático de jornada configurado a las <strong><?= date('h:i A', strtotime($hora_fin_jornada)) ?></strong> | Reloj del Sistema: <span id="relojVivo" class="fw-bold text-primary"><?= date('h:i:s A') ?></span></p>
+        <p class="text-muted small mb-0">
+            Cierre automático de jornada configurado a las <strong><?= date('h:i A', strtotime($hora_fin_jornada)) ?></strong>
+            <?php if ($puedeConfigHorarioCierre): ?>
+                <button type="button" class="btn btn-link btn-sm p-0 ms-1 text-decoration-none fw-bold" data-bs-toggle="modal" data-bs-target="#modalHoraCierre" title="Editar hora de fin de jornada">
+                    <i class="bi bi-pencil-square"></i> Editar hora
+                </button>
+            <?php endif; ?>
+            | Reloj del Sistema: <span id="relojVivo" class="fw-bold text-primary"><?= date('h:i:s A') ?></span>
+        </p>
     </div>
     <?php if ($puedeCrear): ?>
     <button class="btn btn-outline-primary shadow-sm rounded-pill px-4 fw-bold" data-bs-toggle="modal" data-bs-target="#modalRegistro" onclick="limpiarModalAsistencia()">
@@ -339,6 +375,7 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
     <?php elseif ($_GET['msg'] == 'editado'): ?><div class="alert alert-info alert-dismissible shadow-sm fade show py-2"><i class="bi bi-pencil-fill me-2"></i> Registro actualizado.<button type="button" class="btn-close pb-2" data-bs-dismiss="alert"></button></div>
     <?php elseif ($_GET['msg'] == 'auto_editado'): ?><div class="alert alert-warning alert-dismissible border-warning shadow-sm fade show py-2"><i class="bi bi-exclamation-triangle-fill me-2"></i> <strong>Aviso:</strong> El trabajador ya tenía un registro en esta fecha; la información fue actualizada.<button type="button" class="btn-close pb-2" data-bs-dismiss="alert"></button></div>
     <?php elseif ($_GET['msg'] == 'eliminado'): ?><div class="alert alert-danger alert-dismissible shadow-sm fade show py-2"><i class="bi bi-trash-fill me-2"></i> Novedad eliminada.<button type="button" class="btn-close pb-2" data-bs-dismiss="alert"></button></div>
+    <?php elseif ($_GET['msg'] == 'hora_actualizada'): ?><div class="alert alert-success alert-dismissible shadow-sm fade show py-2"><i class="bi bi-clock-fill me-2"></i> La hora de cierre automático de jornada fue actualizada a <strong><?= date('h:i A', strtotime($hora_fin_jornada)) ?></strong>.<button type="button" class="btn-close pb-2" data-bs-dismiss="alert"></button></div>
     <?php elseif ($_GET['msg'] == 'error_datos'): ?><div class="alert alert-warning alert-dismissible shadow-sm fade show py-2"><i class="bi bi-exclamation-circle-fill me-2"></i> Verifica los datos ingresados antes de guardar.<button type="button" class="btn-close pb-2" data-bs-dismiss="alert"></button></div>
     <?php endif; ?>
 <?php endif; ?>
@@ -465,6 +502,36 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
         <div class="mb-3"><label class="form-label small fw-bold">Motivo / Observaciones</label><textarea name="observaciones" id="asist_observaciones" class="form-control" maxlength="255" rows="2"></textarea></div>
     </div><div class="modal-footer"><button type="submit" class="btn btn-primary w-100 fw-bold">Guardar Registro</button></div></form>
 </div></div></div>
+<?php endif; ?>
+
+<?php if ($puedeConfigHorarioCierre): ?>
+<div class="modal fade" id="modalHoraCierre" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered modal-sm">
+        <div class="modal-content border-0 shadow-lg">
+            <div class="modal-header bg-dark text-white py-2">
+                <h6 class="modal-title fw-bold"><i class="bi bi-clock-history me-2 text-warning"></i>Hora de Fin de Jornada</h6>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <form action="" method="POST">
+                <div class="modal-body bg-body-tertiary">
+                    <?= campoCSRF() ?>
+                    <input type="hidden" name="accion" value="actualizar_hora_cierre">
+                    <input type="hidden" name="fecha_filtro" value="<?= htmlspecialchars($fechaFiltro) ?>">
+                    <p class="small text-muted mb-3">
+                        Define la hora en la que finaliza la jornada laboral. Las entradas sin salida registrada se cerrarán automáticamente con esta hora.
+                    </p>
+                    <div class="mb-2">
+                        <label class="form-label small fw-bold">Hora de Cierre:</label>
+                        <input type="time" name="hora_fin_jornada" class="form-control fw-bold" value="<?= htmlspecialchars(substr($hora_fin_jornada, 0, 5)) ?>" required>
+                    </div>
+                </div>
+                <div class="modal-footer border-0 bg-body p-2">
+                    <button type="submit" class="btn btn-primary w-100 fw-bold">Guardar Hora de Cierre</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
 <?php endif; ?>
 
 <script>

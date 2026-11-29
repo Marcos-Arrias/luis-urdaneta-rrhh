@@ -116,6 +116,19 @@ $tourPerms = [
         return '#' + [dr, dg, db].map(x => x.toString(16).padStart(2, '0')).join('');
     }
 
+    function aplicarDensidadTabla(valor) {
+        document.querySelectorAll('.table').forEach(tabla => {
+            tabla.classList.remove('table-sm');
+            tabla.style.fontSize = '';
+            tabla.querySelectorAll('th, td').forEach(c => c.style.padding = '');
+            if (valor === '1') { tabla.classList.add('table-sm'); tabla.style.fontSize = '0.85rem'; }
+            else if (valor === '3') { tabla.querySelectorAll('th, td').forEach(c => c.style.padding = '1.2rem 0.5rem'); }
+        });
+    }
+
+    // Aplicar densidad de tabla de forma síncrona antes del primer paint mientras theme-booting está activo
+    aplicarDensidadTabla(localStorage.getItem('tableDensity') || '2');
+
     document.addEventListener("DOMContentLoaded", () => {
         // 1. Sidebar colapsable
         const wrapper = document.getElementById('wrapper');
@@ -302,6 +315,13 @@ $tourPerms = [
             });
         }
 
+        // Liberar theme-booting después del primer pintado estable (elimina parpadeos al cambiar de página)
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+                document.documentElement.classList.remove('theme-booting');
+            });
+        });
+
         // 7. Lanzar bienvenida o continuar Tour Maestro filtrado por permisos RBAC
         if (localStorage.getItem('tour_activo') === 'true') {
             setTimeout(() => {
@@ -422,28 +442,21 @@ $tourPerms = [
 
     function aplicarColorSidebar(tema, customColor = null) {
         let el = document.getElementById('sidebar-wrapper');
-        if (!el) return;
-        el.style.background = '';
-        if (tema === 'dark') el.style.background = 'linear-gradient(180deg, #212529 0%, #000000 100%)';
-        else if (tema === 'success') el.style.background = 'linear-gradient(180deg, #198754 0%, #146c43 100%)';
-        else if (tema === 'danger') el.style.background = 'linear-gradient(180deg, #dc3545 0%, #b02a37 100%)';
-        else if (tema === 'custom' && customColor) el.style.background = customColor;
-        else el.style.background = 'var(--color-sidebar)';
+        let val = '';
+        if (tema === 'dark') val = 'linear-gradient(180deg, #212529 0%, #000000 100%)';
+        else if (tema === 'success') val = 'linear-gradient(180deg, #198754 0%, #146c43 100%)';
+        else if (tema === 'danger') val = 'linear-gradient(180deg, #dc3545 0%, #b02a37 100%)';
+        else if (tema === 'custom' && customColor) val = customColor;
+
+        if (val) document.documentElement.style.setProperty('--color-sidebar', val);
+        else document.documentElement.style.removeProperty('--color-sidebar');
+
+        if (el) el.style.background = '';
     }
 
     function aplicarTipografia(fuente) {
         if (fuente === 'default' || fuente === '') document.body.style.fontFamily = 'var(--fuente-sistema)';
         else document.body.style.fontFamily = fuente;
-    }
-
-    function aplicarDensidadTabla(valor) {
-        document.querySelectorAll('.table').forEach(tabla => {
-            tabla.classList.remove('table-sm');
-            tabla.style.fontSize = '';
-            tabla.querySelectorAll('th, td').forEach(c => c.style.padding = '');
-            if (valor === '1') { tabla.classList.add('table-sm'); tabla.style.fontSize = '0.85rem'; }
-            else if (valor === '3') { tabla.querySelectorAll('th, td').forEach(c => c.style.padding = '1.2rem 0.5rem'); }
-        });
     }
 
     function aplicarFuenteGlobal(valor) {
@@ -688,7 +701,7 @@ $tourPerms = [
             pagina: 'configuracion.php',
             url: 'configuracion.php',
             titulo: 'Pestaña Tutorial y Manual Completo',
-            desc: 'Aquí concluye el tour. Siempre podrás consultar este manual de 10 capítulos, imprimirlo en PDF para documentación o volver a lanzar este recorrido guiado.',
+            desc: 'Aquí concluye el tour. Siempre podrás consultar este manual de 12 capítulos, imprimirlo en PDF para documentación o volver a lanzar este recorrido guiado.',
             selector: '#tutorial',
             accion: 'abrir_tab:#tutorial'
         }
@@ -946,7 +959,7 @@ $tourPerms = [
             case 'ir_documentos':     window.location.href = 'documentos.php'; break;
             case 'ir_configuracion':  window.location.href = 'configuracion.php'; break;
             case 'abrir_modal_nuevo':
-                const btnNuevo = document.querySelector('button[data-bs-target="#modalRegistro"], button[data-bs-target="#modalSubirDoc"], button[data-bs-target="#modalTurno"], button[onclick="abrirModalAgregar()"]');
+                const btnNuevo = document.querySelector('button[data-bs-target="#modalRegistro"], button[onclick="abrirModalNuevoPersonal()"], button[data-bs-target="#modalSubirDoc"], button[data-bs-target="#modalTurno"], button[onclick="abrirModalAgregar()"]');
                 if (btnNuevo) btnNuevo.click();
                 break;
         }
@@ -1107,7 +1120,7 @@ $tourPerms = [
         }
 
         const DRAFT_KEY = 'qol_borrador_global_v1';
-        const MODALES_EXCLUIDOS = ['modalBusquedaAvanzada', 'modalBienvenidaTutorial', 'modalPrevisualizar', 'modalElegirTipoPersonal', 'modalOpcionesNodo', 'modalVerDetalles', 'modalBulkMove', 'modalModoPortable', 'modalSolicitudPortable'];
+        const MODALES_EXCLUIDOS = ['modalBusquedaAvanzada', 'modalBienvenidaTutorial', 'modalPrevisualizar', 'modalElegirTipoPersonal', 'modalOpcionesNodo', 'modalVerDetalles', 'modalBulkMove', 'modalModoPortable', 'modalSolicitudPortable', 'modalHoraCierre'];
 
         function leerBorradorGlobal() {
             try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (e) { return null; }
