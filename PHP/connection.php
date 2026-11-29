@@ -422,7 +422,7 @@ try {
 function validarSesionContinua($pdo) {
     if (php_sapi_name() === 'cli') return;
     $script = basename($_SERVER['SCRIPT_NAME'] ?? '');
-    if (in_array($script, ['procesar_login.php', 'logout.php', 'index.php'], true)) return;
+    if (in_array($script, ['procesar_login.php', 'logout.php', 'index.php', 'login.php'], true)) return;
     if (!isset($_SESSION['admin_id'])) return;
 
     $uid   = (int)$_SESSION['admin_id'];
@@ -444,7 +444,7 @@ function validarSesionContinua($pdo) {
             header('Content-Type: application/json; charset=utf-8');
             echo json_encode(['success' => false, 'error' => 'Sesión expirada o revocada. Inicia sesión nuevamente.']);
         } else {
-            header("Location: ../index.php?error=" . urlencode($motivo));
+            header("Location: ../login.php?error=" . urlencode($motivo));
         }
         exit;
     };
@@ -454,7 +454,6 @@ function validarSesionContinua($pdo) {
     }
 
     try {
-        // Comparar expiración directamente contra NOW() de MySQL para evitar desfases de zona horaria
         $stmt = $pdo->prepare("
             SELECT u.id, u.nombre, u.activo,
                    r.id AS rol_id, r.nombre_rol,
@@ -829,7 +828,7 @@ function obtenerTiposPersonalPermitidos($pdo, $usuario_id, $nombre_permiso = 'LE
 
 function exigirAccesoVista($pdo, $ruta_acceso, $nombre_permiso = 'LEER') {
     if (!isset($_SESSION['admin_id'])) {
-        header("Location: ../index.php");
+        header("Location: ../login.php");
         exit;
     }
     $uid = $_SESSION['admin_id'];

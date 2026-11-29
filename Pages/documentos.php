@@ -9,11 +9,12 @@ $puedeCrear    = tienePermisoVista($pdo, $usuario_actual_id, '/Pages/documentos.
 $puedeEditar   = tienePermisoVista($pdo, $usuario_actual_id, '/Pages/documentos.php', 'EDITAR');
 $puedeEliminar = tienePermisoVista($pdo, $usuario_actual_id, '/Pages/documentos.php', 'ELIMINAR');
 
-// 2. PROCESAMIENTO POST CON VALIDACIÓN CSRF, RBAC Y ARCHIVOS SEGUROS
+// 2. PROCESAMIENTO POST CON VALIDACIÓN CSRF, RBAC, TRANSACCIONES ACID Y ARCHIVOS SEGUROS
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     exigirCSRF();
     $accion = $_POST['accion'] ?? '';
     $destinosValidos = ['institucional', 'personal', 'cronograma_eventos'];
+    $rutaFinal = null;
 
     try {
         if ($accion === 'subir_documento') {
@@ -135,6 +136,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
 
+            $pdo->beginTransaction();
             $chkDup = $pdo->prepare("SELECT id FROM documentos_enlaces WHERE documento_id = ? AND tabla_destino = ? AND registro_id = ? LIMIT 1");
             $chkDup->execute([$docId, $tabla_destino, $registro_id]);
             if (!$chkDup->fetchColumn()) {
@@ -142,6 +144,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ->execute([$docId, $tabla_destino, $registro_id, $notas]);
                 registrarHistorial($pdo, 'Documentos', 'ACTUALIZAR', "Asoció el documento #$docId con otro registro.", $docId);
             }
+            $pdo->commit();
             header("Location: documentos.php?msg=vinculado");
             exit;
         }
@@ -152,10 +155,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             $docId = intval($_POST['id'] ?? 0);
-            $stmtD = $pdo->prepare("SELECT codigo_archivo, ruta_archivo FROM documentos WHERE id = ?");
+            $pdo->beginTransaction();
+            $stmtD = $pdo->prepare("SELECT codigo_archivo, ruta_archivo FROM documentos WHERE id = ? FOR UPDATE");
             $stmtD->execute([$docId]);
             $doc = $stmtD->fetch();
 
+            if ($doc) {
+                $pdo->prepare("DELETE FROM documentos WHERE id = ?")->execute([$docId]);
+                registrarHistorial($pdo, 'Documentos', 'ELIMINAR', "Eliminó el documento {$doc['codigo_archivo']}.", $docId);
+            }
+            $pdo->commit();
+
+            // Borrar archivo físico y miniatura solo después de confirmar COMMIT en BD
             if ($doc) {
                 $baseDirReal = realpath(__DIR__ . '/../documentos');
                 $rutaReal    = realpath($doc['ruta_archivo']);
@@ -164,14 +175,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $rutaThumb = dirname($rutaReal) . DIRECTORY_SEPARATOR . 'thumbs' . DIRECTORY_SEPARATOR . 'thumb_' . pathinfo($rutaReal, PATHINFO_FILENAME) . '.jpg';
                     if (is_file($rutaThumb)) @unlink($rutaThumb);
                 }
-                $pdo->prepare("DELETE FROM documentos WHERE id = ?")->execute([$docId]);
-                registrarHistorial($pdo, 'Documentos', 'ELIMINAR', "Eliminó el documento {$doc['codigo_archivo']}.", $docId);
             }
             header("Location: documentos.php?msg=eliminado");
             exit;
         }
     } catch (Exception $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
+        if (!empty($rutaFinal) && is_file($rutaFinal)) @unlink($rutaFinal);
         die("Error procesando el documento: " . htmlspecialchars($e->getMessage()));
     }
 }

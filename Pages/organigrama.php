@@ -35,7 +35,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nodos'])) {
             $actuales[(int)$rowA['personal_id']] = $rowA['jefe_id'] !== null ? (int)$rowA['jefe_id'] : null;
         }
 
-        // Normalizar árbol entrante
         $nuevos = [];
         foreach ($nodos as $n) {
             if (!is_array($n)) continue;
@@ -49,7 +48,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nodos'])) {
             }
         }
 
-        // Validación RBAC granular por tipo de operación sobre el árbol
         $agregados   = array_diff_key($nuevos, $actuales);
         $eliminados  = array_diff_key($actuales, $nuevos);
         $modificados = [];
@@ -87,8 +85,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nodos'])) {
             }
         }
 
-        $pdo->commit();
+        // Auditoría dentro de la misma transacción ACID antes del COMMIT
         registrarHistorial($pdo, 'Organigrama', 'ACTUALIZAR', "Jerarquía guardada ($guardados trabajadores).");
+        $pdo->commit();
         echo json_encode(['success' => true, 'total' => $guardados]);
     } catch (Exception $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
