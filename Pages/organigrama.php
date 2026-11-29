@@ -141,7 +141,7 @@ foreach ($queryArbol as $row) {
         'cedula' => 'V-' . $row['cedula'],
         'telefono' => $row['telefono'] ?? 'S/R',
         'correo' => $row['correo_electronico'] ?? 'S/R',
-        'ingreso' => date('d/m/Y', strtotime($row['fecha_ingreso'])),
+        'ingreso' => !empty($row['fecha_ingreso']) ? date('d/m/Y', strtotime($row['fecha_ingreso'])) : 'S/R',
         'estado' => $row['estado_laboral'],
         'estado_civil' => $row['estado_civil'] ?? 'S/R',
         'nivel_academico' => $row['nivel_academico'] ?? 'S/R',
@@ -170,13 +170,16 @@ include '../Includes/header.php';
 include '../Includes/sidebar.php';
 ?>
 
-<script src="../JS/OrgChart.js"></script>
+<!-- dabeng/OrgChart v8+ (Vanilla JS, sin jQuery) + html2canvas (100% Libre / MIT / Offline) -->
+<link rel="stylesheet" href="../CSS/orgchart.min.css">
+<script src="../JS/orgchart.min.js"></script>
+<script src="../JS/html2canvas.min.js"></script>
 
 <style>
     #tree-container {
         width: 100%;
         height: 750px;
-        background-color: var(--bs-body-tertiary);
+        background-color: var(--bs-tertiary-bg, #f8f9fa);
         border-radius: 1rem;
         border: 1px solid var(--bs-border-color);
         position: relative;
@@ -185,111 +188,191 @@ include '../Includes/sidebar.php';
     #tree {
         width: 100%;
         height: 100%;
+        overflow: auto;
+        text-align: center;
+    }
+    .orgchart {
+        background: transparent !important;
+        background-image: none !important;
+        padding: 35px 25px;
+        display: inline-block;
+        --oc-node-width: 215px;
+        --oc-row-height: 72px;
+        --oc-line-color: #adb5bd;
+        --oc-hover-color: var(--bs-body-bg);
+        --oc-control-color: #0d6efd;
+        --oc-control-hover-color: rgba(13, 110, 253, 0.14);
+    }
+    .orgchart:not(.l2r):not(.r2l) {
+        min-width: 100%;
     }
 
-    /* =====================================================================
-       SINCRONIZACIÓN VISUAL CLARO / OSCURO (ANULA FONDO OSCURO DE "LUBA")
-       ===================================================================== */
-    :root:not([data-bs-theme="dark"]) #tree,
-    :root:not([data-bs-theme="dark"]) #tree > svg,
-    :root:not([data-bs-theme="dark"]) #tree .boc-light,
-    :root:not([data-bs-theme="dark"]) #tree .boc-dark {
-        background-color: var(--bs-tertiary-bg, #f8f9fa) !important;
-        background: var(--bs-tertiary-bg, #f8f9fa) !important;
+    /* Tarjetas personalizadas estilo corporativo */
+    .orgchart .node {
+        width: 215px !important;
+        min-height: auto;
+        margin: 0 8px;
+        padding: 0;
+        border-radius: 1rem;
+        background-color: var(--bs-body-bg) !important;
+        border: 1.5px solid var(--bs-border-color) !important;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06);
+        transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+        cursor: pointer;
     }
-    :root:not([data-bs-theme="dark"]) #tree [data-n-id] > rect,
-    :root:not([data-bs-theme="dark"]) #tree .node > rect {
-        fill: #ffffff !important;
-        stroke: #ced4da !important;
-        stroke-width: 1.5px !important;
+    .orgchart .node:hover,
+    .orgchart .node.focused {
+        background-color: var(--bs-body-bg) !important;
+        border-color: var(--bs-primary) !important;
+        box-shadow: 0 8px 22px rgba(var(--bs-primary-rgb), 0.22);
+        transform: translateY(-2px);
     }
-    :root:not([data-bs-theme="dark"]) #tree [data-n-id]:hover > rect,
-    :root:not([data-bs-theme="dark"]) #tree .node:hover > rect {
-        stroke: var(--bs-primary) !important;
-        stroke-width: 2px !important;
+    .orgchart .node.virtual-root-node {
+        border-style: dashed !important;
+        border-color: var(--bs-primary) !important;
+        cursor: default;
     }
-    :root:not([data-bs-theme="dark"]) #tree [data-n-id] text {
-        fill: #212529 !important;
+    .orgchart .node.oc-drop-target,
+    .orgchart .node.allowedDrop {
+        border: 2px dashed #198754 !important;
+        box-shadow: 0 0 0 4px rgba(25, 135, 84, 0.25) !important;
     }
-    :root:not([data-bs-theme="dark"]) #tree [data-n-id] text.field_1 {
-        fill: #495057 !important;
+    .orgchart .node.matched-search {
+        border: 2.5px solid #ffc107 !important;
+        box-shadow: 0 0 0 4px rgba(255, 193, 7, 0.35) !important;
     }
-    :root:not([data-bs-theme="dark"]) #tree [data-l-id] path,
-    :root:not([data-bs-theme="dark"]) #tree .link path,
-    :root:not([data-bs-theme="dark"]) #tree path.link {
-        stroke: #adb5bd !important;
-        stroke-width: 1.8px !important;
+    .orgchart .node .title,
+    .orgchart .node .content {
+        display: none !important;
+    }
+    .dabeng-card-body {
+        padding: 12px 10px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+        color: var(--bs-body-color);
+        box-sizing: border-box;
+    }
+    .dabeng-avatar {
+        width: 50px;
+        height: 50px;
+        border-radius: 50%;
+        object-fit: cover;
+        border: 2px solid var(--bs-primary);
+        background: #fff;
+        flex-shrink: 0;
+    }
+    .dabeng-name {
+        font-weight: 700;
+        font-size: 0.84rem;
+        line-height: 1.2;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--bs-body-color);
+    }
+    .dabeng-title {
+        font-size: 0.72rem;
+        font-weight: 600;
+        padding: 2px 10px;
+        border-radius: 50rem;
+        background-color: var(--bs-secondary-bg);
+        color: var(--bs-secondary-color);
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .dabeng-cedula {
+        font-size: 0.68rem;
+        color: var(--bs-secondary-color);
+        opacity: 0.8;
     }
 
-    /* Modo Oscuro */
-    [data-bs-theme="dark"] #tree,
-    [data-bs-theme="dark"] #tree > svg,
-    [data-bs-theme="dark"] #tree .boc-light,
-    [data-bs-theme="dark"] #tree .boc-dark {
-        background-color: #161a1f !important;
-        background: #161a1f !important;
+    /* Corrección automática para orientación horizontal (l2r) si la hoja de estilos de OrgChart rota el lienzo */
+    .orgchart.l2r-rotated-fix .node {
+        width: 144px !important;
+        height: 215px !important;
+        min-height: 215px !important;
     }
-    [data-bs-theme="dark"] #tree [data-n-id] > rect,
-    [data-bs-theme="dark"] #tree .node > rect {
-        fill: #212529 !important;
-        stroke: #495057 !important;
-        stroke-width: 1.5px !important;
+    .orgchart.l2r-rotated-fix .dabeng-card-body {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 215px;
+        height: 144px;
+        justify-content: center;
+        transform: translate(-50%, -50%) rotate(-90deg) rotateY(180deg);
     }
-    [data-bs-theme="dark"] #tree [data-n-id]:hover > rect,
-    [data-bs-theme="dark"] #tree .node:hover > rect {
-        stroke: #0d6efd !important;
-        stroke-width: 2px !important;
+
+    /* Líneas conectoras compatibles con dabeng/OrgChart v6-v8 */
+    .orgchart ul li::before,
+    .orgchart ul li::after,
+    .orgchart ul ul::before,
+    .orgchart .hierarchy::before,
+    .orgchart .hierarchy::after,
+    .orgchart .nodes::before {
+        border-color: var(--oc-line-color, #adb5bd) !important;
     }
-    [data-bs-theme="dark"] #tree [data-n-id] text {
-        fill: #f8f9fa !important;
+
+    [data-bs-theme="dark"] #tree-container { background-color: #161a1f; }
+    [data-bs-theme="dark"] .orgchart {
+        --oc-line-color: #6c757d;
+        --oc-hover-color: #212529;
     }
-    [data-bs-theme="dark"] #tree [data-n-id] text.field_1 {
-        fill: #adb5bd !important;
-    }
-    [data-bs-theme="dark"] #tree [data-l-id] path,
-    [data-bs-theme="dark"] #tree .link path,
-    [data-bs-theme="dark"] #tree path.link {
-        stroke: #6c757d !important;
-    }
-    [data-bs-theme="dark"] #tree .boc-search {
+    [data-bs-theme="dark"] .orgchart .node {
         background-color: #212529 !important;
         border-color: #495057 !important;
-        color: #ffffff !important;
-    }
-    [data-bs-theme="dark"] #tree .boc-search input {
-        background-color: transparent !important;
-        color: #ffffff !important;
     }
 
-    /* Opciones visuales del modal (Ocultar Fotos y Blanco y Negro) */
-    #tree.hide-avatars image { display: none !important; }
+    /* Controles de expandir/colapsar y limpieza en exportación */
+    .orgchart .node .edge,
+    .orgchart .node .toggleBtn {
+        z-index: 5;
+    }
+    #tree.exporting-clean .edge,
+    #tree.exporting-clean .toggleBtn,
+    #tree.exporting-clean .oc-export-btn,
+    #tree.exporting-clean .oc-minimap {
+        display: none !important;
+    }
+
+    /* Filtros visuales: Ocultar fotos y Blanco/Negro */
+    #tree.hide-avatars .dabeng-avatar { display: none !important; }
     #tree.mono-mode,
-    #tree.mono-mode > svg,
-    #tree.mono-mode .boc-light,
-    #tree.mono-mode .boc-dark {
+    #tree.exporting-clean { background-color: #ffffff !important; }
+    #tree.mono-mode .orgchart {
+        --oc-line-color: #000000;
+        --oc-hover-color: #ffffff;
+    }
+    #tree.mono-mode .orgchart .node {
         background-color: #ffffff !important;
-        background: #ffffff !important;
+        border: 2px solid #000000 !important;
+        box-shadow: none !important;
     }
-    #tree.mono-mode [data-n-id] > rect,
-    #tree.mono-mode .node > rect {
-        fill: #ffffff !important;
-        stroke: #000000 !important;
-        stroke-width: 2px !important;
-    }
-    #tree.mono-mode [data-n-id] text,
-    #tree.mono-mode .node text {
-        fill: #000000 !important;
-    }
-    #tree.mono-mode [data-l-id] path,
-    #tree.mono-mode .link path,
-    #tree.mono-mode path.link {
-        stroke: #000000 !important;
-        stroke-width: 2px !important;
+    #tree.mono-mode .dabeng-name,
+    #tree.mono-mode .dabeng-title,
+    #tree.mono-mode .dabeng-cedula {
+        color: #000000 !important;
+        background-color: transparent !important;
     }
 
-    [data-ctrl-ec-id] { opacity: 0 !important; transition: opacity 0.2s ease-in-out; }
-    [data-n-id]:hover ~ [data-ctrl-ec-id], [data-ctrl-ec-id]:hover, #tree.mostrar-nexos [data-ctrl-ec-id] {
-        opacity: 1 !important; display: block !important; visibility: visible !important;
+    /* Barra flotante de búsqueda y zoom dentro del lienzo */
+    .org-overlay-search {
+        position: absolute;
+        top: 14px;
+        right: 14px;
+        z-index: 30;
+        width: 270px;
+        max-width: calc(100% - 28px);
+    }
+    .org-overlay-zoom {
+        position: absolute;
+        bottom: 16px;
+        right: 16px;
+        z-index: 30;
     }
 
     #print-container { display: none; }
@@ -299,8 +382,6 @@ include '../Includes/sidebar.php';
         @page { size: landscape; margin: 5mm; }
     }
 
-    .boc-edit-form, .edit-form, div[data-balkan-orgchart-edit-form], .boc-edit-button, .boc-add-button, .node-menu { display: none !important; }
-    .modal-header { cursor: move; }
     @keyframes pulse-red { 0% { box-shadow: 0 0 0 0 rgba(220, 53, 69, 0.7); } 70% { box-shadow: 0 0 0 12px rgba(220, 53, 69, 0); } 100% { box-shadow: 0 0 0 0 rgba(220, 53, 69, 0); } }
     .pulse-warning { animation: pulse-red 1.5s infinite; }
 </style>
@@ -331,7 +412,22 @@ include '../Includes/sidebar.php';
 
 <div class="card shadow-sm border-0 rounded-4 mb-4">
     <div class="card-body p-0">
-        <div id="tree-container"><div id="tree"></div></div>
+        <div id="tree-container">
+            <div class="org-overlay-search">
+                <div class="input-group input-group-sm shadow-sm">
+                    <span class="input-group-text bg-body border-secondary-subtle"><i class="bi bi-search text-primary"></i></span>
+                    <input type="text" id="orgSearchInput" class="form-control bg-body border-secondary-subtle" placeholder="Buscar nombre, cargo o cédula...">
+                </div>
+            </div>
+
+            <div class="org-overlay-zoom btn-group-vertical shadow-sm" role="group">
+                <button type="button" class="btn btn-sm btn-icon-theme" onclick="resetZoomOrg()" title="Centrar y restablecer zoom"><i class="bi bi-fullscreen"></i></button>
+                <button type="button" class="btn btn-sm btn-icon-theme" onclick="ajustarZoomOrg(1.15)" title="Acercar"><i class="bi bi-plus-lg"></i></button>
+                <button type="button" class="btn btn-sm btn-icon-theme" onclick="ajustarZoomOrg(0.87)" title="Alejar"><i class="bi bi-dash-lg"></i></button>
+            </div>
+
+            <div id="tree"></div>
+        </div>
     </div>
 </div>
 
@@ -370,9 +466,9 @@ include '../Includes/sidebar.php';
                 <?php if ($puedeExportar): ?>
                 <h6 class="fw-bold text-danger mb-3"><i class="bi bi-download me-2"></i>3. Guardar Documento</h6>
                 <div class="d-flex gap-2">
-                    <button class="btn btn-outline-primary flex-fill fw-bold py-2" onclick="exportarPNG()"><i class="bi bi-filetype-png d-block fs-3 mb-1"></i> Imagen PNG</button>
+                    <button class="btn btn-outline-primary flex-fill fw-bold py-2" onclick="exportarImagen('png')"><i class="bi bi-filetype-png d-block fs-3 mb-1"></i> Imagen PNG</button>
                     <button class="btn btn-outline-danger flex-fill fw-bold py-2" onclick="exportarPDF()"><i class="bi bi-printer d-block fs-3 mb-1"></i> Imprimir / PDF</button>
-                    <button class="btn btn-outline-warning text-dark flex-fill fw-bold py-2" onclick="exportarSVG()"><i class="bi bi-filetype-svg d-block fs-3 mb-1"></i> Vector SVG</button>
+                    <button class="btn btn-outline-info flex-fill fw-bold py-2" onclick="exportarImagen('jpeg')"><i class="bi bi-filetype-jpg d-block fs-3 mb-1"></i> Imagen JPG</button>
                 </div>
                 <?php endif; ?>
             </div>
@@ -416,7 +512,7 @@ include '../Includes/sidebar.php';
             </div>
             <div class="modal-body p-3 bg-body-tertiary">
                 <div class="d-flex align-items-center mb-3">
-                    <img id="detImg" src="" class="rounded-circle shadow-sm me-3" style="width: 80px; height: 80px; object-fit: cover; border: 3px solid #0dcaf0;">
+                    <img id="detImg" src="" class="rounded-circle shadow-sm me-3" style="width: 80px; height: 80px; object-fit: cover; border: 3px solid #0dcaf0;" alt="Foto">
                     <div>
                         <h4 class="fw-bold mb-0" id="detName">Nombre</h4>
                         <span class="badge bg-info text-dark mt-1" id="detTitle">Cargo</span>
@@ -510,7 +606,7 @@ include '../Includes/sidebar.php';
 <?php endif; ?>
 
 <script>
-    const dataTree = <?= $jerarquia_actual ?>;
+    let nodosPlanos = <?= $jerarquia_actual ?>;
     const todosEmpleados = <?= $personal_json ?>;
     const CSRF_TOKEN_ORG = <?= json_encode(generarTokenCSRF()) ?>;
     const PERMISOS_EDIT_TIPO = <?= json_encode($permEditPorTipo) ?>;
@@ -520,49 +616,28 @@ include '../Includes/sidebar.php';
     const PUEDE_EXPORTAR_ORG = <?= $puedeExportar ? 'true' : 'false' ?>;
     const PUEDE_GUARDAR_ORG = <?= $puedeGuardar ? 'true' : 'false' ?>;
 
-    OrgChart.SEARCH_PLACEHOLDER = "🔍 Buscar empleado (Nombre, Cargo o Cédula)...";
-
-    const esOscuroInicial = document.documentElement.getAttribute('data-bs-theme') === 'dark';
-
-    let chart = new OrgChart(document.getElementById("tree"), {
-        template: "luba",
-        mode: esOscuroInicial ? "dark" : "light",
-        layout: OrgChart.mixed, 
-        enableSearch: true,
-        searchFields: ["name", "title", "cedula"],
-        enableDragDrop: PUEDE_EDITAR_ORG,
-        mouseScrool: OrgChart.action.zoom,
-        toolbar: { zoom: true, fit: true },
-        nodeMenu: null, 
-        nodeBinding: { field_0: "name", field_1: "title", img_0: "img" },
-        nodes: dataTree
-    });
-
-    document.addEventListener('pointerdown', function(e) {
-        if (e.target.closest('#tree')) {
-            document.getElementById('tree').classList.toggle('mostrar-nexos');
-        }
-    });
-
+    let ocInstance = null;
     let tieneCambiosSinGuardar = false;
+    let estructuraActual = 'mixed';
+
     function marcarComoModificado() {
         if (!PUEDE_GUARDAR_ORG) return;
         tieneCambiosSinGuardar = true;
-        let btn = document.getElementById('btnGuardar');
+        const btn = document.getElementById('btnGuardar');
         if (!btn) return;
         btn.classList.remove('btn-primary');
         btn.classList.add('btn-danger', 'pulse-warning');
         btn.innerHTML = '<i class="bi bi-exclamation-circle me-1"></i> ¡Guardar Cambios!';
     }
+
     function marcarComoGuardado() {
         tieneCambiosSinGuardar = false;
-        let btn = document.getElementById('btnGuardar');
+        const btn = document.getElementById('btnGuardar');
         if (!btn) return;
         btn.classList.remove('btn-danger', 'pulse-warning');
         btn.classList.add('btn-primary');
         btn.innerHTML = '<i class="bi bi-save me-1"></i> Guardar Cambios';
     }
-    chart.onDrop(function () { if (PUEDE_EDITAR_ORG) marcarComoModificado(); });
 
     window.addEventListener('beforeunload', function (e) {
         if (tieneCambiosSinGuardar) {
@@ -571,146 +646,388 @@ include '../Includes/sidebar.php';
         }
     });
 
+    // Convertir lista plana (id, pid) al formato jerárquico anidado de dabeng/OrgChart (protegido contra ciclos y múltiples raíces)
+    function construirArbolDabeng() {
+        if (!nodosPlanos || nodosPlanos.length === 0) return null;
+
+        const mapa = new Map();
+        nodosPlanos.forEach(n => {
+            mapa.set(Number(n.id), { ...n, id: Number(n.id), pid: n.pid ? Number(n.pid) : null, children: [] });
+        });
+
+        // Romper posibles ciclos heredados de BD
+        mapa.forEach(nodo => {
+            const visitados = new Set([nodo.id]);
+            let cursor = nodo.pid;
+            while (cursor && mapa.has(cursor)) {
+                if (visitados.has(cursor)) {
+                    nodo.pid = null;
+                    break;
+                }
+                visitados.add(cursor);
+                cursor = mapa.get(cursor).pid;
+            }
+        });
+
+        const raices = [];
+        mapa.forEach(nodo => {
+            if (nodo.pid && mapa.has(nodo.pid) && nodo.pid !== nodo.id) {
+                mapa.get(nodo.pid).children.push(nodo);
+            } else {
+                nodo.pid = null;
+                raices.push(nodo);
+            }
+        });
+
+        if (raices.length === 1) return raices[0];
+
+        return {
+            id: 0,
+            pid: null,
+            isVirtualRoot: true,
+            name: 'U.E.N. Luis Urdaneta',
+            title: 'Estructura Institucional',
+            img: "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' fill='%231e3c72'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23ffffff' font-size='38' font-family='Arial' font-weight='bold'>LU</text></svg>",
+            children: raices
+        };
+    }
+
+    // Sincronizar nodosPlanos con el estado real del árbol en dabeng/OrgChart v8+
+    function sincronizarDesdeOrgChart() {
+        if (!ocInstance || typeof ocInstance.getFlatDatasource !== 'function') return;
+        const flat = ocInstance.getFlatDatasource();
+        if (!Array.isArray(flat)) return;
+
+        const pidMap = new Map();
+        flat.forEach(item => {
+            const id = parseInt(item.id, 10);
+            if (!id || id <= 0) return;
+            const pidRaw = (item.parent_id !== null && item.parent_id !== undefined) ? parseInt(item.parent_id, 10) : null;
+            pidMap.set(id, (pidRaw && pidRaw > 0) ? pidRaw : null);
+        });
+
+        let huboCambio = false;
+        nodosPlanos.forEach(n => {
+            const id = Number(n.id);
+            if (pidMap.has(id) && n.pid !== pidMap.get(id)) {
+                n.pid = pidMap.get(id);
+                huboCambio = true;
+            }
+        });
+        if (huboCambio) marcarComoModificado();
+    }
+
+    function renderizarArbol() {
+        const treeEl = document.getElementById('tree');
+        if (!treeEl) return;
+
+        if (ocInstance && typeof ocInstance.destroy === 'function') {
+            ocInstance.destroy();
+            ocInstance = null;
+        }
+
+        if (typeof window.OrgChart !== 'function') {
+            treeEl.innerHTML = `
+                <div class="d-flex flex-column justify-content-center align-items-center h-100 p-4 text-center">
+                    <div class="alert alert-warning border-warning shadow-sm text-start" style="max-width: 580px;">
+                        <h5 class="fw-bold"><i class="bi bi-exclamation-triangle-fill me-2"></i>Faltan archivos locales de dabeng/OrgChart (v6+/v8)</h5>
+                        <p class="small mb-2">Descarga los archivos compilados desde la carpeta <code>dist/</code> del repositorio oficial y colócalos en tu proyecto:</p>
+                        <ul class="small mb-0">
+                            <li><code>CSS/orgchart.min.css</code> (desde <code>dist/css/orgchart.min.css</code>)</li>
+                            <li><code>JS/orgchart.min.js</code> (desde <code>dist/js/orgchart.min.js</code>)</li>
+                            <li><code>JS/html2canvas.min.js</code> (opcional, para exportar a PNG/JPG/PDF)</li>
+                        </ul>
+                    </div>
+                </div>
+            `;
+            return;
+        }
+
+        treeEl.innerHTML = '';
+
+        const dataRaiz = construirArbolDabeng();
+        if (!dataRaiz) {
+            treeEl.innerHTML = `
+                <div class="d-flex flex-column justify-content-center align-items-center h-100 text-muted opacity-75 p-4">
+                    <i class="bi bi-diagram-3 fs-1 mb-2"></i>
+                    <h5 class="fw-bold">Organigrama Vacío</h5>
+                    <p class="small mb-0">Haz clic en <strong>Añadir Personal</strong> para incorporar trabajadores al esquema.</p>
+                </div>
+            `;
+            return;
+        }
+
+        const opts = {
+            chartContainer: '#tree',
+            data: dataRaiz,
+            nodeTitle: 'name',
+            nodeContent: 'title',
+            nodeId: 'id',
+            pan: true,
+            zoom: true,
+            zoominLimit: 2.5,
+            zoomoutLimit: 0.45,
+            draggable: PUEDE_EDITAR_ORG,
+            direction: (estructuraActual === 'horizontal') ? 'l2r' : 't2b',
+            nodeTemplate: function() {
+                return '<div class="dabeng-card-body"></div>';
+            },
+            dropCriteria: function(draggedNode, dragZone, dropZone) {
+                const draggedId = Number(draggedNode.getAttribute('data-emp-id') || draggedNode.id);
+                if (!draggedId || draggedId === 0) return false;
+                return true;
+            },
+            createNode: function(node, data) {
+                node.setAttribute('data-emp-id', data.id);
+                if (data.isVirtualRoot) {
+                    node.classList.add('virtual-root-node');
+                }
+
+                let body = node.querySelector('.dabeng-card-body');
+                if (!body) {
+                    body = document.createElement('div');
+                    body.className = 'dabeng-card-body';
+                    node.appendChild(body);
+                } else {
+                    body.innerHTML = '';
+                }
+
+                const img = document.createElement('img');
+                img.src = data.img || '';
+                img.className = 'dabeng-avatar shadow-sm';
+                img.alt = data.name || '';
+                img.crossOrigin = 'anonymous';
+                body.appendChild(img);
+
+                const nom = document.createElement('div');
+                nom.className = 'dabeng-name';
+                nom.textContent = data.name || '';
+                nom.title = data.name || '';
+                body.appendChild(nom);
+
+                const tit = document.createElement('div');
+                tit.className = 'dabeng-title';
+                tit.textContent = data.title || 'Sin cargo';
+                tit.title = data.title || '';
+                body.appendChild(tit);
+
+                if (data.cedula) {
+                    const ced = document.createElement('div');
+                    ced.className = 'dabeng-cedula';
+                    ced.textContent = data.cedula;
+                    body.appendChild(ced);
+                }
+            }
+        };
+
+        if (estructuraActual === 'mixed') {
+            opts.verticalLevel = 3;
+        }
+
+        ocInstance = new OrgChart(opts);
+
+        // Ajuste automático en orientación horizontal (l2r) si la hoja CSS de OrgChart rota el lienzo
+        if (estructuraActual === 'horizontal' && ocInstance && ocInstance.chart) {
+            const chartStyle = window.getComputedStyle(ocInstance.chart);
+            const firstBody = ocInstance.chart.querySelector('.dabeng-card-body');
+            const bodyStyle = firstBody ? window.getComputedStyle(firstBody) : null;
+            if (chartStyle.transform !== 'none' && (!bodyStyle || bodyStyle.transform === 'none')) {
+                ocInstance.chart.classList.add('l2r-rotated-fix');
+            }
+        }
+
+        // Evento Drag & Drop nativo (CustomEvent en dabeng/OrgChart v6+)
+        if (ocInstance && ocInstance.chart) {
+            ocInstance.chart.addEventListener('nodedrop.orgchart', function(event) {
+                if (!PUEDE_EDITAR_ORG) {
+                    event.preventDefault();
+                    return;
+                }
+                const detail = event.detail || {};
+                const draggedNode = detail.draggedNode;
+                const dropZone = detail.dropZone;
+                if (!draggedNode || !dropZone) return;
+
+                const draggedId = parseInt(draggedNode.getAttribute('data-emp-id') || draggedNode.id, 10);
+                const dropTargetId = parseInt(dropZone.getAttribute('data-emp-id') || dropZone.id, 10);
+                if (!draggedId || draggedId <= 0) {
+                    event.preventDefault();
+                    return;
+                }
+
+                const nuevoPid = (!isNaN(dropTargetId) && dropTargetId > 0) ? dropTargetId : null;
+                const nodoObj = nodosPlanos.find(n => Number(n.id) === draggedId);
+                if (nodoObj && nodoObj.pid !== nuevoPid && draggedId !== nuevoPid) {
+                    nodoObj.pid = nuevoPid;
+                    marcarComoModificado();
+                }
+
+                setTimeout(sincronizarDesdeOrgChart, 0);
+            });
+        }
+
+        aplicarFiltrosVisuales();
+        filtrarBusquedaOrganigrama();
+    }
+
+    function resetZoomOrg() {
+        if (!ocInstance || !ocInstance.chart) return;
+        ocInstance.chart.style.transform = '';
+        const container = ocInstance.chartContainer || document.getElementById('tree');
+        if (container) {
+            container.scrollLeft = 0;
+            container.scrollTop = 0;
+        }
+        if (typeof ocInstance.updateMinimap === 'function') {
+            ocInstance.updateMinimap();
+        }
+    }
+
+    function ajustarZoomOrg(factor) {
+        if (!ocInstance || !ocInstance.chart) return;
+        let multiplier = Number(factor);
+        if (!multiplier || isNaN(multiplier)) return;
+        if (multiplier > 0 && multiplier < 0.5) multiplier = 1 + multiplier;
+        else if (multiplier < 0) multiplier = 1 / (1 + Math.abs(multiplier));
+
+        const container = ocInstance.chartContainer || document.getElementById('tree');
+        const rect = container.getBoundingClientRect();
+        const anchor = {
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2
+        };
+        ocInstance.setChartScale(ocInstance.chart, multiplier, anchor);
+    }
+
+    function filtrarBusquedaOrganigrama() {
+        const q = (document.getElementById('orgSearchInput')?.value || '').trim().toLowerCase();
+        document.querySelectorAll('#tree .node').forEach(nodeEl => {
+            nodeEl.classList.remove('matched-search');
+            if (!q) return;
+            const id = Number(nodeEl.getAttribute('data-emp-id') || nodeEl.id);
+            if (!id || id <= 0) return;
+            const item = nodosPlanos.find(n => Number(n.id) === id);
+            if (item) {
+                const txt = `${item.name} ${item.title} ${item.cedula}`.toLowerCase();
+                if (txt.includes(q)) nodeEl.classList.add('matched-search');
+            }
+        });
+    }
+
     function abrirModalExportacion() { new bootstrap.Modal(document.getElementById('modalExportacion')).show(); }
+
     function aplicarFiltrosVisuales() {
-        let treeEl = document.getElementById('tree');
-        treeEl.classList.toggle('mono-mode', document.getElementById('chkMonoMode').checked);
-        treeEl.classList.toggle('hide-avatars', document.getElementById('chkHideIcons').checked);
+        const treeEl = document.getElementById('tree');
+        if (!treeEl) return;
+        treeEl.classList.toggle('mono-mode', document.getElementById('chkMonoMode')?.checked || false);
+        treeEl.classList.toggle('hide-avatars', document.getElementById('chkHideIcons')?.checked || false);
     }
+
     function cambiarEstructuraArbol() {
-        let formato = document.getElementById('selectEstructura').value;
-        if (formato === 'vertical') { chart.config.layout = OrgChart.normal; chart.config.orientation = OrgChart.orientation.top; }
-        else if (formato === 'horizontal') { chart.config.layout = OrgChart.normal; chart.config.orientation = OrgChart.orientation.left; }
-        else { chart.config.layout = OrgChart.mixed; chart.config.orientation = OrgChart.orientation.top; }
-        chart.draw();
+        estructuraActual = document.getElementById('selectEstructura').value;
+        renderizarArbol();
     }
 
-    function obtenerSvgConFiltros() {
-        let svgOriginal = document.querySelector("#tree svg");
-        if (!svgOriginal) return null;
-        let svgClone = svgOriginal.cloneNode(true);
-        let isMono = document.getElementById('chkMonoMode').checked;
-        let isHideIcons = document.getElementById('chkHideIcons').checked;
-
-        svgClone.style.backgroundColor = '#ffffff';
-        svgClone.style.background = '#ffffff';
-        svgClone.querySelectorAll('[data-ctrl-ec-id], .boc-expcoll, .expcoll').forEach(el => el.remove());
-
-        if (isHideIcons) {
-            svgClone.querySelectorAll('image').forEach(img => { img.setAttribute('display', 'none'); img.style.display = 'none'; });
+    async function capturarOrganigramaCanvas() {
+        const treeEl = document.getElementById('tree');
+        const chartEl = document.querySelector('#tree .orgchart');
+        if (!chartEl) {
+            alert('No hay organigrama visible para exportar.');
+            return null;
+        }
+        if (typeof html2canvas !== 'function') {
+            alert('Falta el archivo JS/html2canvas.min.js para exportar el organigrama.');
+            return null;
         }
 
-        if (isMono) {
-            svgClone.querySelectorAll('[data-n-id] > rect, .node > rect').forEach(rect => {
-                rect.setAttribute('fill', '#ffffff');
-                rect.setAttribute('stroke', '#000000');
-                rect.setAttribute('stroke-width', '2');
+        const prevTransform = chartEl.style.transform;
+        const prevScrollLeft = treeEl.scrollLeft;
+        const prevScrollTop = treeEl.scrollTop;
+        const prevTreeStyle = {
+            width: treeEl.style.width,
+            height: treeEl.style.height,
+            overflow: treeEl.style.overflow
+        };
+
+        treeEl.classList.add('exporting-clean');
+        chartEl.style.transform = '';
+        treeEl.scrollLeft = 0;
+        treeEl.scrollTop = 0;
+
+        await new Promise(r => setTimeout(r, 150));
+        try {
+            const isRotatedL2R = chartEl.classList.contains('l2r') && window.getComputedStyle(chartEl).transform !== 'none';
+            if (isRotatedL2R) {
+                const rect = chartEl.getBoundingClientRect();
+                treeEl.style.width = Math.ceil(rect.width + 40) + 'px';
+                treeEl.style.height = Math.ceil(rect.height + 40) + 'px';
+                treeEl.style.overflow = 'visible';
+                await new Promise(r => setTimeout(r, 50));
+                return await html2canvas(treeEl, {
+                    backgroundColor: '#ffffff',
+                    scale: 2,
+                    useCORS: true,
+                    logging: false
+                });
+            }
+
+            return await html2canvas(chartEl, {
+                backgroundColor: '#ffffff',
+                scale: 2,
+                useCORS: true,
+                logging: false
             });
-            svgClone.querySelectorAll('[data-n-id] text, .node text').forEach(text => {
-                text.setAttribute('fill', '#000000');
-            });
-            svgClone.querySelectorAll('[data-l-id] path, path.link, .link path').forEach(path => {
-                path.setAttribute('stroke', '#000000');
-                path.setAttribute('stroke-width', '2');
-            });
-        } else {
-            svgClone.querySelectorAll('[data-n-id] > rect, .node > rect').forEach(rect => {
-                rect.setAttribute('fill', '#ffffff');
-                rect.setAttribute('stroke', '#adb5bd');
-                rect.setAttribute('stroke-width', '1.5');
-            });
-            svgClone.querySelectorAll('[data-n-id] text, .node text').forEach(text => {
-                text.setAttribute('fill', text.classList.contains('field_1') ? '#495057' : '#212529');
-            });
-            svgClone.querySelectorAll('[data-l-id] path, path.link, .link path').forEach(path => {
-                path.setAttribute('stroke', '#6c757d');
-                path.setAttribute('stroke-width', '1.8');
-            });
+        } finally {
+            treeEl.style.width = prevTreeStyle.width;
+            treeEl.style.height = prevTreeStyle.height;
+            treeEl.style.overflow = prevTreeStyle.overflow;
+            chartEl.style.transform = prevTransform;
+            treeEl.scrollLeft = prevScrollLeft;
+            treeEl.scrollTop = prevScrollTop;
+            treeEl.classList.remove('exporting-clean');
         }
-        return svgClone;
     }
 
-    function generarCanvasOrganigrama(callback) {
-        chart.fit();
-        setTimeout(() => {
-            let svgClone = obtenerSvgConFiltros();
-            if (!svgClone) return alert("Error al procesar el organigrama.");
-            let svgData = new XMLSerializer().serializeToString(svgClone);
-            if (!svgData.match(/^<svg[^>]+xmlns="http\:\/\/www\.w3\.org\/2000\/svg"/)) svgData = svgData.replace(/^<svg/, '<svg xmlns="http://www.w3.org/2000/svg"');
-            let canvas = document.createElement("canvas");
-            let ctx = canvas.getContext("2d");
-            let img = new Image();
-            let svgOrig = document.querySelector("#tree svg");
-            let width = svgOrig.clientWidth || 1600;
-            let height = svgOrig.clientHeight || 1000;
-            canvas.width = width * 2; canvas.height = height * 2; ctx.scale(2, 2);
-            let blob = new Blob([svgData], { type: "image/svg+xml;charset=utf-8" });
-            let url = URL.createObjectURL(blob);
-            img.onload = function () {
-                ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, width, height);
-                ctx.drawImage(img, 0, 0, width, height); URL.revokeObjectURL(url); callback(canvas);
-            };
-            img.onerror = function() { URL.revokeObjectURL(url); alert("Error al convertir el organigrama en imagen."); };
-            img.src = url;
-        }, 300);
-    }
-
-    function exportarSVG() {
+    async function exportarImagen(formato = 'png') {
         if (!PUEDE_EXPORTAR_ORG) return;
         bootstrap.Modal.getInstance(document.getElementById('modalExportacion'))?.hide();
-        chart.fit();
-        setTimeout(() => {
-            let svgClone = obtenerSvgConFiltros();
-            if (!svgClone) return alert("Error capturando el vector.");
-            let source = new XMLSerializer().serializeToString(svgClone);
-            if (!source.match(/^<svg[^>]+xmlns="http\:\/\/www\.w3\.org\/2000\/svg"/)) source = source.replace(/^<svg/, '<svg xmlns="http://www.w3.org/2000/svg"');
-            let blob = new Blob([source], { type: "image/svg+xml;charset=utf-8" });
-            let url = URL.createObjectURL(blob);
-            let a = document.createElement("a"); a.href = url; a.download = "Organigrama_Luis_Urdaneta.svg"; a.click();
-            URL.revokeObjectURL(url);
-        }, 300);
+        const canvas = await capturarOrganigramaCanvas();
+        if (!canvas) return;
+        const mime = (formato === 'jpeg') ? 'image/jpeg' : 'image/png';
+        const ext  = (formato === 'jpeg') ? 'jpg' : 'png';
+        const a = document.createElement('a');
+        a.download = `Organigrama_Luis_Urdaneta.${ext}`;
+        a.href = canvas.toDataURL(mime, 0.95);
+        a.click();
     }
 
-    function exportarPNG() {
+    async function exportarPDF() {
         if (!PUEDE_EXPORTAR_ORG) return;
         bootstrap.Modal.getInstance(document.getElementById('modalExportacion'))?.hide();
-        generarCanvasOrganigrama(function (canvas) {
-            let a = document.createElement("a"); a.download = "Organigrama_Luis_Urdaneta.png"; a.href = canvas.toDataURL("image/png"); a.click();
-        });
+        const canvas = await capturarOrganigramaCanvas();
+        if (!canvas) return;
+        const imgData = canvas.toDataURL('image/png');
+        let printContainer = document.getElementById('print-container');
+        if (!printContainer) {
+            printContainer = document.createElement('div');
+            printContainer.id = 'print-container';
+            document.body.appendChild(printContainer);
+        }
+        printContainer.innerHTML = '';
+        const imgEl = document.createElement('img');
+        imgEl.src = imgData;
+        imgEl.style.maxWidth = '100%';
+        imgEl.style.maxHeight = '95vh';
+        imgEl.style.objectFit = 'contain';
+        printContainer.appendChild(imgEl);
+        setTimeout(() => { window.print(); }, 250);
     }
-
-    function exportarPDF() {
-        if (!PUEDE_EXPORTAR_ORG) return;
-        bootstrap.Modal.getInstance(document.getElementById('modalExportacion'))?.hide();
-        generarCanvasOrganigrama(function (canvas) {
-            let imgData = canvas.toDataURL("image/png");
-            let printContainer = document.getElementById('print-container');
-            if (!printContainer) { printContainer = document.createElement('div'); printContainer.id = 'print-container'; document.body.appendChild(printContainer); }
-            printContainer.innerHTML = '';
-            const imgEl = document.createElement('img');
-            imgEl.src = imgData;
-            imgEl.style.maxWidth = '100%';
-            imgEl.style.maxHeight = '95vh';
-            imgEl.style.objectFit = 'contain';
-            printContainer.appendChild(imgEl);
-            setTimeout(() => { window.print(); }, 300);
-        });
-    }
-
-    chart.editUI.on('show', function (sender, nodeId) {
-        let nodeData = chart.get(nodeId);
-        document.getElementById('opcionesNodeId').value = nodeId;
-        document.getElementById('opcionesNodeName').innerText = nodeData.name;
-        const btnEditPers = document.getElementById('btnMenuEditarPersonal');
-        if (btnEditPers) btnEditPers.classList.toggle('d-none', !nodeData.can_edit_crud);
-        new bootstrap.Modal(document.getElementById('modalOpcionesNodo')).show();
-        return false; 
-    });
 
     function abrirDesdeMenu(accion) {
-        bootstrap.Modal.getInstance(document.getElementById('modalOpcionesNodo')).hide();
-        let id = document.getElementById('opcionesNodeId').value;
-        let node = chart.get(id);
+        bootstrap.Modal.getInstance(document.getElementById('modalOpcionesNodo'))?.hide();
+        const id = parseInt(document.getElementById('opcionesNodeId').value, 10);
+        const node = nodosPlanos.find(n => Number(n.id) === id);
+        if (!node) return;
 
         setTimeout(() => {
             if (accion === 'detalles') {
@@ -731,66 +1048,70 @@ include '../Includes/sidebar.php';
             } else if (accion === 'editar' && PUEDE_EDITAR_ORG) {
                 document.getElementById('editNodeId').value = node.id;
                 document.getElementById('editNodeName').innerText = node.name;
-                let selectJefe = document.getElementById('selectNuevoJefe');
+                const selectJefe = document.getElementById('selectNuevoJefe');
                 selectJefe.innerHTML = '<option value="">Ninguno (Máxima Autoridad)</option>';
-                for (let j_id in chart.nodes) {
-                    let n = chart.nodes[j_id];
-                    if (n && n.id && n.id != id) {
-                        let nodeObj = chart.get(n.id);
-                        if (nodeObj) {
-                            let option = new Option(nodeObj.name + ' (' + nodeObj.title + ')', nodeObj.id);
-                            if (node.pid == nodeObj.id) option.selected = true;
-                            selectJefe.add(option);
-                        }
+                nodosPlanos.forEach(n => {
+                    if (Number(n.id) !== id) {
+                        const option = new Option(`${n.name} (${n.title})`, n.id);
+                        if (Number(node.pid) === Number(n.id)) option.selected = true;
+                        selectJefe.add(option);
                     }
-                }
+                });
                 new bootstrap.Modal(document.getElementById('modalEditPosition')).show();
             } else if (accion === 'redirigir_crud' && node.can_edit_crud) {
                 window.location.href = `personal.php?tipo=${encodeURIComponent(node.tipo_personal)}&auto_edit=${encodeURIComponent(node.id)}`;
             } else if (accion === 'eliminar' && PUEDE_ELIMINAR_ORG) {
                 if (confirm("¿Seguro que desea quitar a " + node.name + " del esquema gráfico?")) {
-                    chart.removeNode(id);
+                    const pidPadre = node.pid;
+                    nodosPlanos = nodosPlanos.filter(n => Number(n.id) !== id);
+                    // Reasignar subordinados directos al jefe del nodo quitado para no perder ramas
+                    nodosPlanos.forEach(n => {
+                        if (Number(n.pid) === id) n.pid = pidPadre;
+                    });
+                    renderizarArbol();
                     marcarComoModificado();
                 }
             }
-        }, 350); 
+        }, 300);
     }
 
     function abrirModalAgregar() {
         if (!PUEDE_CREAR_ORG) return;
-        let selectJefe = document.getElementById('selectJefeAgregar');
+        const selectJefe = document.getElementById('selectJefeAgregar');
         selectJefe.innerHTML = '<option value="">Ninguno (Será Nodo Raíz / Director)</option>';
-        for (let id in chart.nodes) {
-            let n = chart.nodes[id];
-            if (n && n.id) {
-                let nodeObj = chart.get(n.id);
-                if (nodeObj) selectJefe.add(new Option(nodeObj.name + ' (' + nodeObj.title + ')', nodeObj.id));
-            }
-        }
+        nodosPlanos.forEach(n => {
+            selectJefe.add(new Option(`${n.name} (${n.title})`, n.id));
+        });
         document.getElementById('selectEmpleado').value = ""; 
         new bootstrap.Modal(document.getElementById('modalAddNode')).show();
     }
 
     function confirmarAgregar() {
         if (!PUEDE_CREAR_ORG) return;
-        let empId = document.getElementById('selectEmpleado').value;
-        let pid = document.getElementById('selectJefeAgregar').value;
-        if (pid === "") pid = null;
+        const empId = parseInt(document.getElementById('selectEmpleado').value, 10);
+        const pidVal = document.getElementById('selectJefeAgregar').value;
+        const pid = pidVal === "" ? null : parseInt(pidVal, 10);
         if (!empId) { alert('Seleccione un empleado.'); return; }
-        if (chart.nodes[empId]) { alert('¡Esta persona ya está en el organigrama!'); return; }
+        if (nodosPlanos.some(n => Number(n.id) === empId)) { alert('¡Esta persona ya está en el organigrama!'); return; }
 
-        let empData = todosEmpleados.find(e => e.id == empId);
+        const empData = todosEmpleados.find(e => Number(e.id) === empId);
         if (empData) {
-            let iniciales = ((empData.nombres.charAt(0) || '') + (empData.apellidos.charAt(0) || '')).toUpperCase().replace(/[^A-Z0-9ÁÉÍÓÚÜÑ]/g, '') || 'LU';
+            const iniciales = ((empData.nombres.charAt(0) || '') + (empData.apellidos.charAt(0) || '')).toUpperCase().replace(/[^A-Z0-9ÁÉÍÓÚÜÑ]/g, '') || 'LU';
             let color = '0d6efd'; let textoColor = 'ffffff';
             if (empData.tipo_personal_id == 2) color = '198754';
             if (empData.tipo_personal_id == 3) { color = 'ffc107'; textoColor = '000000'; }
-            let svgAvatar = `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' fill='%23${color}'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23${textoColor}' font-size='40' font-family='Arial' font-weight='bold'>${encodeURIComponent(iniciales)}</text></svg>`;
-            let tPers = parseInt(empData.tipo_personal_id, 10) || 1;
+            const svgAvatar = `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' fill='%23${color}'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23${textoColor}' font-size='40' font-family='Arial' font-weight='bold'>${encodeURIComponent(iniciales)}</text></svg>`;
+            const tPers = parseInt(empData.tipo_personal_id, 10) || 1;
 
-            chart.addNode({
-                id: parseInt(empData.id, 10),
-                pid: pid ? parseInt(pid, 10) : null,
+            let ingresoFmt = 'S/R';
+            if (empData.fecha_ingreso) {
+                const m = String(empData.fecha_ingreso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+                ingresoFmt = m ? `${m[3]}/${m[2]}/${m[1]}` : empData.fecha_ingreso;
+            }
+
+            nodosPlanos.push({
+                id: empId,
+                pid: pid,
                 name: empData.apellidos + ', ' + empData.nombres,
                 title: empData.cargo,
                 img: empData.foto ? empData.foto : svgAvatar,
@@ -799,59 +1120,70 @@ include '../Includes/sidebar.php';
                 cedula: 'V-' + empData.cedula,
                 telefono: empData.telefono || 'S/R',
                 correo: empData.correo_electronico || 'S/R',
-                ingreso: empData.fecha_ingreso,
+                ingreso: ingresoFmt,
                 estado: empData.estado_laboral
             });
+            renderizarArbol();
             marcarComoModificado();
-            bootstrap.Modal.getInstance(document.getElementById('modalAddNode')).hide();
+            bootstrap.Modal.getInstance(document.getElementById('modalAddNode'))?.hide();
         }
     }
 
     function confirmarEdicionPosicion() {
         if (!PUEDE_EDITAR_ORG) return;
-        let id = document.getElementById('editNodeId').value;
-        let pid = document.getElementById('selectNuevoJefe').value;
-        if (pid === "") pid = null;
-        let nodeData = chart.get(id);
-        nodeData.pid = pid ? parseInt(pid, 10) : null;
-        chart.updateNode(nodeData);
-        marcarComoModificado();
-        bootstrap.Modal.getInstance(document.getElementById('modalEditPosition')).hide();
+        const id = parseInt(document.getElementById('editNodeId').value, 10);
+        const pidVal = document.getElementById('selectNuevoJefe').value;
+        const pid = pidVal === "" ? null : parseInt(pidVal, 10);
+
+        const nodeData = nodosPlanos.find(n => Number(n.id) === id);
+        if (nodeData) {
+            let cursor = pid;
+            while (cursor !== null) {
+                if (cursor === id) {
+                    alert('No puedes asignar como jefe a un subordinado de esta misma rama.');
+                    return;
+                }
+                const padre = nodosPlanos.find(x => Number(x.id) === cursor);
+                cursor = padre ? padre.pid : null;
+            }
+            nodeData.pid = pid;
+            renderizarArbol();
+            marcarComoModificado();
+        }
+        bootstrap.Modal.getInstance(document.getElementById('modalEditPosition'))?.hide();
     }
 
     function vaciarArbol() {
         if (!PUEDE_ELIMINAR_ORG) return;
         if (confirm('¿Seguro que desea limpiar todo el esquema visual? (Recuerde guardar para sincronizar).')) {
-            chart.load([]); 
+            nodosPlanos = [];
+            renderizarArbol();
             marcarComoModificado();
         }
     }
 
     async function guardarOrganigrama() {
         if (!PUEDE_GUARDAR_ORG) return;
-        let btn = document.getElementById('btnGuardar');
+        sincronizarDesdeOrgChart();
+
+        const btn = document.getElementById('btnGuardar');
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Guardando...';
         btn.disabled = true;
 
         try {
-            let nodosExtraidos = [];
-            for (let id in chart.nodes) {
-                let n = chart.nodes[id];
-                if (n && n.id !== undefined && n.id !== null) {
-                    let empId = parseInt(n.id, 10);
-                    let jefeId = (n.pid !== undefined && n.pid !== null && n.pid !== "" && n.pid !== 0) ? parseInt(n.pid, 10) : null;
-                    if (!isNaN(empId)) nodosExtraidos.push({ id: empId, pid: (!isNaN(jefeId) && jefeId !== empId) ? jefeId : null });
-                }
-            }
-            let formData = new FormData();
+            const nodosExtraidos = nodosPlanos.map(n => ({
+                id: parseInt(n.id, 10),
+                pid: n.pid ? parseInt(n.pid, 10) : null
+            }));
+            const formData = new FormData();
             formData.append('csrf_token', CSRF_TOKEN_ORG);
             formData.append('nodos', JSON.stringify(nodosExtraidos));
-            let response = await fetch('organigrama.php', {
+            const response = await fetch('organigrama.php', {
                 method: 'POST',
                 headers: { 'X-Requested-With': 'XMLHttpRequest' },
                 body: formData
             });
-            let result = await response.json();
+            const result = await response.json();
             if (result.success) marcarComoGuardado();
             else { alert("Error al guardar: " + result.error); btn.innerHTML = '<i class="bi bi-exclamation-circle me-1"></i> ¡Guardar Cambios!'; }
         } catch (error) {
@@ -861,6 +1193,67 @@ include '../Includes/sidebar.php';
             btn.disabled = false;
         }
     }
+
+    document.addEventListener("DOMContentLoaded", () => {
+        const treeEl = document.getElementById('tree');
+        const searchInput = document.getElementById('orgSearchInput');
+
+        if (searchInput) {
+            searchInput.addEventListener('input', filtrarBusquedaOrganigrama);
+            searchInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const firstMatch = document.querySelector('#tree .node.matched-search');
+                    if (firstMatch) {
+                        firstMatch.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+                    }
+                }
+            });
+        }
+
+        if (treeEl) {
+            // Recomendado en el demo oficial de dabeng/OrgChart para pan/zoom táctil
+            treeEl.addEventListener('touchmove', function (event) {
+                event.preventDefault();
+            }, { passive: false });
+
+            // Diferenciar clic limpio de arrastre/paneo para abrir el menú del empleado
+            let downPos = null;
+            treeEl.addEventListener('mousedown', (e) => {
+                if (e.target.closest('.node')) {
+                    downPos = { x: e.clientX, y: e.clientY };
+                } else {
+                    downPos = null;
+                }
+            });
+
+            treeEl.addEventListener('click', (e) => {
+                if (e.target.closest('.edge, .toggleBtn, .oc-export-btn, .oc-minimap')) return;
+                const nodeEl = e.target.closest('.node');
+                if (!nodeEl) return;
+
+                if (downPos) {
+                    const dist = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+                    downPos = null;
+                    if (dist > 6) return;
+                }
+
+                const empId = parseInt(nodeEl.getAttribute('data-emp-id') || nodeEl.id, 10);
+                if (!empId || empId <= 0) return;
+
+                const nodeData = nodosPlanos.find(n => Number(n.id) === empId);
+                if (!nodeData) return;
+
+                document.getElementById('opcionesNodeId').value = nodeData.id;
+                document.getElementById('opcionesNodeName').innerText = nodeData.name;
+                const btnEditPers = document.getElementById('btnMenuEditarPersonal');
+                if (btnEditPers) btnEditPers.classList.toggle('d-none', !nodeData.can_edit_crud);
+                new bootstrap.Modal(document.getElementById('modalOpcionesNodo')).show();
+            });
+        }
+
+        renderizarArbol();
+    });
 </script>
 
 <?php include '../Includes/footer.php'; ?>

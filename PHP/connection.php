@@ -37,6 +37,7 @@ try {
         'personal_datos_adicionales', 'personal_salud_patologias', 'documentos',
         'documentos_enlaces', 'asistencias', 'horarios_laborales', 'cronograma_eventos',
         'cronograma_participantes', 'organigrama_jerarquia', 'sesiones_usuarios',
+        'configuracion_sistema',
         // 9 TABLAS OBLIGATORIAS RBAC JERÁRQUICO + AUDITORÍA (GUÍA UNERMB)
         'usuario', 'rol', 'modulo', 'vistas', 'permisos',
         'r_usuario_rol', 'r_modulo_rol', 'vistas_permiso', 'auditoria_logs'
@@ -51,7 +52,6 @@ try {
         $colsExistentes[$row['TABLE_NAME'] . '.' . $row['COLUMN_NAME']] = true;
     }
 
-    // Adaptar automáticamente si la tabla usuario aún conserva la columna email
     if (isset($colsExistentes['usuario.email'])) {
         try {
             $pdo->exec("ALTER TABLE `usuario` DROP COLUMN `email`");
@@ -75,6 +75,19 @@ try {
     // 2. CREACIÓN DEL MODELO RBAC JERÁRQUICO + NEGOCIO 3FN + VISTAS SQL
     // =========================================================================
     if ($faltanPartes) {
+
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `configuracion_sistema` (
+            `id` INT AUTO_INCREMENT PRIMARY KEY,
+            `clave` VARCHAR(60) NOT NULL UNIQUE,
+            `valor` VARCHAR(255) NOT NULL,
+            `descripcion` VARCHAR(255) DEFAULT NULL,
+            `actualizado_en` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+
+        $pdo->exec("INSERT IGNORE INTO `configuracion_sistema` (`clave`, `valor`, `descripcion`) VALUES
+            ('hora_inicio_jornada', '07:00:00', 'Hora oficial de inicio de la jornada laboral'),
+            ('hora_fin_jornada', '18:00:00', 'Hora oficial de cierre automático de la jornada laboral'),
+            ('dias_cierre_jornada', '1,2,3,4,5', 'Días aplicables para el cierre automático (1=Lun .. 7=Dom)')");
 
         // A. SUBSISTEMA OBLIGATORIO RBAC JERÁRQUICO (SIN EMAIL POR SER APP LOCAL)
         $pdo->exec("CREATE TABLE IF NOT EXISTS `usuario` (
@@ -382,26 +395,44 @@ try {
             SELECT COUNT(*) AS total_documentos, COALESCE(SUM(tamano_bytes), 0) AS total_bytes
             FROM documentos");
 
-        // G. PROCEDIMIENTO ALMACENADO Y EVENTO DE CIERRE DIARIO
-        $chkProc = $pdo->prepare("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ? AND ROUTINE_NAME = 'sp_cierre_diario_asistencias'");
-        $chkProc->execute([$dbname]);
-        if ($chkProc->fetchColumn() == 0) {
-            $pdo->exec("CREATE PROCEDURE `sp_cierre_diario_asistencias`(IN p_fecha DATE)
-            BEGIN
+        // G. PROCEDIMIENTO ALMACENADO DINÁMICO (SOPORTA DÍAS 1 A 7 O PRESETS)
+        $pdo->exec("DROP PROCEDURE IF EXISTS `sp_cierre_diario_asistencias`");
+        $pdo->exec("CREATE PROCEDURE `sp_cierre_diario_asistencias`(IN p_fecha DATE)
+        BEGIN
+            DECLARE v_hora_cierre TIME DEFAULT '18:00:00';
+            DECLARE v_dias VARCHAR(60) DEFAULT '1,2,3,4,5';
+            DECLARE v_dia_iso INT DEFAULT (WEEKDAY(p_fecha) + 1);
+            DECLARE v_aplica TINYINT(1) DEFAULT 0;
+
+            SELECT CAST(COALESCE((SELECT `valor` FROM `configuracion_sistema` WHERE `clave` = 'hora_fin_jornada' LIMIT 1), '18:00:00') AS TIME)
+              INTO v_hora_cierre;
+            SELECT COALESCE((SELECT `valor` FROM `configuracion_sistema` WHERE `clave` = 'dias_cierre_jornada' LIMIT 1), '1,2,3,4,5')
+              INTO v_dias;
+
+            IF v_dias = 'todos' OR v_dias = '1,2,3,4,5,6,7' THEN
+                SET v_aplica = 1;
+            ELSEIF v_dias = 'lun_sab' AND v_dia_iso <= 6 THEN
+                SET v_aplica = 1;
+            ELSEIF v_dias = 'lun_vie' AND v_dia_iso <= 5 THEN
+                SET v_aplica = 1;
+            ELSEIF FIND_IN_SET(CAST(v_dia_iso AS CHAR), v_dias) > 0 THEN
+                SET v_aplica = 1;
+            END IF;
+
+            IF v_aplica = 1 THEN
                 UPDATE `asistencias`
-                SET `hora_salida` = '18:00:00', `cierre_automatico` = 1,
+                SET `hora_salida` = v_hora_cierre,
+                    `cierre_automatico` = 1,
                     `observaciones` = TRIM(CONCAT(IFNULL(`observaciones`, ''), ' [Salida cerrada automáticamente]'))
                 WHERE `fecha` = p_fecha AND `hora_entrada` IS NOT NULL AND `hora_salida` IS NULL;
 
-                IF DAYOFWEEK(p_fecha) BETWEEN 2 AND 6 THEN
-                    INSERT INTO `asistencias` (`personal_id`, `fecha`, `estado_asistencia`, `cierre_automatico`, `observaciones`)
-                    SELECT p.id, p_fecha, 'Ausente', 1, '[Inasistencia automática al finalizar el día]'
-                    FROM `personal` p
-                    WHERE p.estado_laboral = 'Activo' AND p.fecha_ingreso <= p_fecha
-                      AND NOT EXISTS (SELECT 1 FROM `asistencias` a WHERE a.personal_id = p.id AND a.fecha = p_fecha);
-                END IF;
-            END");
-        }
+                INSERT INTO `asistencias` (`personal_id`, `fecha`, `estado_asistencia`, `cierre_automatico`, `observaciones`)
+                SELECT p.id, p_fecha, 'Ausente', 1, '[Inasistencia automática al finalizar el día]'
+                FROM `personal` p
+                WHERE p.estado_laboral = 'Activo' AND p.fecha_ingreso <= p_fecha
+                  AND NOT EXISTS (SELECT 1 FROM `asistencias` a WHERE a.personal_id = p.id AND a.fecha = p_fecha);
+            END IF;
+        END");
 
         $chkEv = $pdo->prepare("SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ? AND EVENT_NAME = 'ev_cierre_automatico_diario'");
         $chkEv->execute([$dbname]);
@@ -423,8 +454,44 @@ try {
 }
 
 // =========================================================================
-// 3. VALIDACIÓN CONTINUA DE SESIÓN, CSRF, ORIGEN Y ARCHIVOS SEGUROS
+// 3. HELPERS DE HORARIO DE JORNADA, SESIÓN, CSRF, ORIGEN Y ARCHIVOS SEGUROS
 // =========================================================================
+function obtenerConfigSistema($pdo, $clave, $default = '') {
+    try {
+        $st = $pdo->prepare("SELECT valor FROM configuracion_sistema WHERE clave = ? LIMIT 1");
+        $st->execute([$clave]);
+        $val = $st->fetchColumn();
+        if ($val !== false && $val !== null && trim((string)$val) !== '') {
+            return trim((string)$val);
+        }
+    } catch (PDOException $e) {}
+    return $default;
+}
+
+function obtenerHoraInicioJornada($pdo) {
+    $val = obtenerConfigSistema($pdo, 'hora_inicio_jornada', '07:00:00');
+    if (preg_match('/^([01]\d|2[0-3]):([0-5]\d)(:([0-5]\d))?$/', $val)) {
+        return strlen($val) === 5 ? ($val . ':00') : $val;
+    }
+    return '07:00:00';
+}
+
+function obtenerHoraFinJornada($pdo) {
+    $val = obtenerConfigSistema($pdo, 'hora_fin_jornada', '18:00:00');
+    if (preg_match('/^([01]\d|2[0-3]):([0-5]\d)(:([0-5]\d))?$/', $val)) {
+        return strlen($val) === 5 ? ($val . ':00') : $val;
+    }
+    return '18:00:00';
+}
+
+function obtenerDiasCierreJornada($pdo) {
+    $val = obtenerConfigSistema($pdo, 'dias_cierre_jornada', '1,2,3,4,5');
+    if ($val === 'lun_vie') return '1,2,3,4,5';
+    if ($val === 'lun_sab') return '1,2,3,4,5,6';
+    if ($val === 'todos')   return '1,2,3,4,5,6,7';
+    return $val;
+}
+
 function validarSesionContinua($pdo) {
     if (php_sapi_name() === 'cli') return;
     $script = basename($_SERVER['SCRIPT_NAME'] ?? '');
