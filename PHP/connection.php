@@ -51,6 +51,14 @@ try {
         $colsExistentes[$row['TABLE_NAME'] . '.' . $row['COLUMN_NAME']] = true;
     }
 
+    // Adaptar automáticamente si la tabla usuario aún conserva la columna email
+    if (isset($colsExistentes['usuario.email'])) {
+        try {
+            $pdo->exec("ALTER TABLE `usuario` DROP COLUMN `email`");
+            unset($colsExistentes['usuario.email']);
+        } catch (PDOException $e) {}
+    }
+
     $faltanPartes = isset($tablasExistentes['usuarios_sistema']) || isset($tablasExistentes['rebac_tuplas_grafo']);
     if (!$faltanPartes) {
         foreach ($tablasRequeridas as $tReq) {
@@ -68,11 +76,10 @@ try {
     // =========================================================================
     if ($faltanPartes) {
 
-        // A. SUBSISTEMA OBLIGATORIO RBAC JERÁRQUICO
+        // A. SUBSISTEMA OBLIGATORIO RBAC JERÁRQUICO (SIN EMAIL POR SER APP LOCAL)
         $pdo->exec("CREATE TABLE IF NOT EXISTS `usuario` (
             `id` INT AUTO_INCREMENT PRIMARY KEY,
             `nombre` VARCHAR(100) NOT NULL UNIQUE,
-            `email` VARCHAR(120) NOT NULL UNIQUE,
             `password_hash` VARCHAR(255) NOT NULL,
             `activo` BOOLEAN DEFAULT TRUE,
             `fecha_creacion` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -155,9 +162,8 @@ try {
                 $chkU = $pdo->prepare("SELECT id FROM usuario WHERE id = ? OR nombre = ?");
                 $chkU->execute([$ou['id'], $ou['username']]);
                 if (!$chkU->fetchColumn()) {
-                    $emailGen = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', $ou['username'])) . '@urdaneta.edu.ve';
-                    $pdo->prepare("INSERT INTO usuario (id, nombre, email, password_hash, activo) VALUES (?, ?, ?, ?, ?)")
-                        ->execute([$ou['id'], $ou['username'], $emailGen, $ou['password_hash'], ($ou['estado'] === 'Activo' ? 1 : 0)]);
+                    $pdo->prepare("INSERT INTO usuario (id, nombre, password_hash, activo) VALUES (?, ?, ?, ?)")
+                        ->execute([$ou['id'], $ou['username'], $ou['password_hash'], ($ou['estado'] === 'Activo' ? 1 : 0)]);
                 }
             }
         }
@@ -298,15 +304,15 @@ try {
 
         if ($pdo->query("SELECT COUNT(*) FROM `usuario` WHERE `nombre` = 'admin'")->fetchColumn() == 0) {
             $hAdmin = password_hash('admin123', PASSWORD_BCRYPT);
-            $pdo->prepare("INSERT INTO `usuario` (`id`, `nombre`, `email`, `password_hash`, `activo`) VALUES (1, 'admin', 'admin@urdaneta.edu.ve', ?, 1)")->execute([$hAdmin]);
+            $pdo->prepare("INSERT INTO `usuario` (`id`, `nombre`, `password_hash`, `activo`) VALUES (1, 'admin', ?, 1)")->execute([$hAdmin]);
         }
         if ($pdo->query("SELECT COUNT(*) FROM `usuario` WHERE `nombre` = 'gestor'")->fetchColumn() == 0) {
             $hGestor = password_hash('gestor123', PASSWORD_BCRYPT);
-            $pdo->prepare("INSERT INTO `usuario` (`nombre`, `email`, `password_hash`, `activo`) VALUES ('gestor', 'gestor@urdaneta.edu.ve', ?, 1)")->execute([$hGestor]);
+            $pdo->prepare("INSERT INTO `usuario` (`nombre`, `password_hash`, `activo`) VALUES ('gestor', ?, 1)")->execute([$hGestor]);
         }
         if ($pdo->query("SELECT COUNT(*) FROM `usuario` WHERE `nombre` = 'operador'")->fetchColumn() == 0) {
             $hOper = password_hash('operador123', PASSWORD_BCRYPT);
-            $pdo->prepare("INSERT INTO `usuario` (`nombre`, `email`, `password_hash`, `activo`) VALUES ('operador', 'operador@urdaneta.edu.ve', ?, 1)")->execute([$hOper]);
+            $pdo->prepare("INSERT INTO `usuario` (`nombre`, `password_hash`, `activo`) VALUES ('operador', ?, 1)")->execute([$hOper]);
         }
 
         $idAdmin = $pdo->query("SELECT id FROM usuario WHERE nombre = 'admin' LIMIT 1")->fetchColumn();
@@ -899,7 +905,7 @@ function exigirPermisoReBAC($pdo, $nombre_recurso, $accion = 'leer', $objeto_id 
 
 function obtenerPerfilSeguridad($pdo, $usuario_id) {
     $stmt = $pdo->prepare("
-        SELECT u.nombre AS username, u.email, r.id AS rol_id, r.nombre_rol AS rol_nombre
+        SELECT u.nombre AS username, r.id AS rol_id, r.nombre_rol AS rol_nombre
         FROM usuario u
         LEFT JOIN r_usuario_rol ur ON u.id = ur.usuario_id
         LEFT JOIN rol r ON ur.rol_id = r.id

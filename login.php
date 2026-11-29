@@ -116,7 +116,7 @@ $mensajeError = $codigoError !== null
                             </div>
                         <?php else: ?>
                             <div class="alert alert-info py-2 text-center small border-0 bg-info-subtle text-info-emphasis">
-                                <i class="bi bi-shield-lock me-1"></i> Acceso Administrativo Seguro
+                                <i class="bi bi-shield-lock me-1"></i> Acceso Administrativo Local
                             </div>
                         <?php endif; ?>
 
@@ -125,7 +125,7 @@ $mensajeError = $codigoError !== null
 
                             <div class="form-floating mb-3">
                                 <input type="text" class="form-control" id="usuario" name="usuario" placeholder="Usuario" required autofocus autocomplete="username">
-                                <label for="usuario"><i class="bi bi-person-badge me-2 text-primary"></i>Usuario o Correo</label>
+                                <label for="usuario"><i class="bi bi-person-badge me-2 text-primary"></i>Usuario</label>
                             </div>
 
                             <div class="input-group mb-4">

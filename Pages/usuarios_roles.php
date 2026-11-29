@@ -50,12 +50,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if ($accion === 'crear_usuario') {
             $nombre = substr(trim($_POST['nombre'] ?? ''), 0, 100);
-            $email  = substr(trim($_POST['email'] ?? ''), 0, 120);
             $pass   = $_POST['password'] ?? '';
             $rol_id = intval($_POST['rol_id'] ?? 0);
             $activo = isset($_POST['activo']) ? 1 : 0;
 
-            if (strlen($nombre) < 3 || !filter_var($email, FILTER_VALIDATE_EMAIL) || $rol_id <= 0) {
+            if (strlen($nombre) < 3 || $rol_id <= 0) {
                 $pdo->rollBack();
                 header("Location: usuarios_roles.php?msg=datos_incompletos#tab-usuarios");
                 exit;
@@ -75,8 +74,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             $hash = password_hash($pass, PASSWORD_BCRYPT);
-            $pdo->prepare("INSERT INTO usuario (nombre, email, password_hash, activo) VALUES (?, ?, ?, ?)")
-                ->execute([$nombre, $email, $hash, $activo]);
+            $pdo->prepare("INSERT INTO usuario (nombre, password_hash, activo) VALUES (?, ?, ?)")
+                ->execute([$nombre, $hash, $activo]);
             $uidNuevo = $pdo->lastInsertId();
 
             $pdo->prepare("INSERT INTO r_usuario_rol (usuario_id, rol_id) VALUES (?, ?)")
@@ -90,12 +89,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         elseif ($accion === 'editar_usuario') {
             $uidEdit = intval($_POST['id'] ?? 0);
             $nombre  = substr(trim($_POST['nombre'] ?? ''), 0, 100);
-            $email   = substr(trim($_POST['email'] ?? ''), 0, 120);
             $pass    = $_POST['password'] ?? '';
             $rol_id  = intval($_POST['rol_id'] ?? 0);
             $activo  = isset($_POST['activo']) ? 1 : 0;
 
-            if ($uidEdit <= 0 || strlen($nombre) < 3 || !filter_var($email, FILTER_VALIDATE_EMAIL) || $rol_id <= 0) {
+            if ($uidEdit <= 0 || strlen($nombre) < 3 || $rol_id <= 0) {
                 $pdo->rollBack();
                 header("Location: usuarios_roles.php?msg=datos_incompletos#tab-usuarios");
                 exit;
@@ -114,7 +112,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit;
             }
 
-            // Proteger la cuenta principal #1 y la sesión activa propia
             if ($uidEdit === (int)$_SESSION['admin_id'] || $uidEdit === 1) {
                 $activo = 1;
             }
@@ -128,17 +125,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if ($pass !== '') {
                 $hash = password_hash($pass, PASSWORD_BCRYPT);
-                $pdo->prepare("UPDATE usuario SET nombre = ?, email = ?, password_hash = ?, activo = ? WHERE id = ?")
-                    ->execute([$nombre, $email, $hash, $activo, $uidEdit]);
+                $pdo->prepare("UPDATE usuario SET nombre = ?, password_hash = ?, activo = ? WHERE id = ?")
+                    ->execute([$nombre, $hash, $activo, $uidEdit]);
             } else {
-                $pdo->prepare("UPDATE usuario SET nombre = ?, email = ?, activo = ? WHERE id = ?")
-                    ->execute([$nombre, $email, $activo, $uidEdit]);
+                $pdo->prepare("UPDATE usuario SET nombre = ?, activo = ? WHERE id = ?")
+                    ->execute([$nombre, $activo, $uidEdit]);
             }
 
             $pdo->prepare("DELETE FROM r_usuario_rol WHERE usuario_id = ?")->execute([$uidEdit]);
             $pdo->prepare("INSERT INTO r_usuario_rol (usuario_id, rol_id) VALUES (?, ?)")->execute([$uidEdit, $rol_id]);
 
-            // Revocar sesiones activas de otros usuarios si se bloqueó, cambió clave o cambió de rol
             if ($uidEdit !== (int)$_SESSION['admin_id']) {
                 $cambioClave = ($pass !== '');
                 $cambioRol   = ($estadoPrevio && (int)$estadoPrevio['rol_id'] !== $rol_id);
@@ -290,7 +286,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // 3. CONSULTAS PARA TABLAS Y MATRIZ
 // =========================================================================
 $usuarios = $pdo->query("
-    SELECT u.id, u.nombre, u.email, u.activo, u.fecha_creacion, r.id AS rol_id, r.nombre_rol
+    SELECT u.id, u.nombre, u.activo, u.fecha_creacion, r.id AS rol_id, r.nombre_rol
     FROM usuario u
     LEFT JOIN r_usuario_rol rur ON u.id = rur.usuario_id
     LEFT JOIN rol r ON rur.rol_id = r.id
@@ -333,7 +329,7 @@ include '../Includes/sidebar.php';
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
     <div>
         <h2 class="fw-bold mb-0"><i class="bi bi-shield-lock-fill me-2 text-primary"></i> Usuarios y Control de Roles</h2>
-        <p class="text-muted small mb-0">Administración exclusiva de cuentas y permisos por sección.</p>
+        <p class="text-muted small mb-0">Administración exclusiva de cuentas locales y permisos por sección.</p>
     </div>
     <div class="d-flex gap-2">
         <button type="button" class="btn btn-outline-primary rounded-pill px-4 fw-bold shadow-sm" data-bs-toggle="modal" data-bs-target="#modalRol" onclick="limpiarModalRol()">
@@ -357,9 +353,9 @@ include '../Includes/sidebar.php';
         'rol_eliminado'    => ['success', 'Rol eliminado correctamente.'],
         'rol_protegido'    => ['warning', 'El rol SuperAdmin es el rol principal del sistema y no puede eliminarse.'],
         'rol_en_uso'       => ['danger',  'Operación bloqueada: No puedes eliminar un rol que tiene usuarios asignados.'],
-        'duplicado'        => ['danger',  'Ya existe un usuario, correo o rol con ese mismo nombre.'],
+        'duplicado'        => ['danger',  'Ya existe un usuario o rol con ese mismo nombre.'],
         'pass_corta'       => ['warning', 'La contraseña debe tener al menos 6 caracteres.'],
-        'datos_incompletos'=> ['warning', 'Completa todos los campos obligatorios con un correo válido.']
+        'datos_incompletos'=> ['warning', 'Completa todos los campos obligatorios (usuario mínimo 3 caracteres).']
     ];
     if (isset($alertas[$_GET['msg']])): $al = $alertas[$_GET['msg']]; ?>
         <div class="alert alert-<?= $al[0] ?> alert-dismissible fade show shadow-sm">
@@ -392,7 +388,6 @@ include '../Includes/sidebar.php';
                     <thead class="table-light text-secondary">
                         <tr>
                             <th class="ps-4">Usuario</th>
-                            <th>Correo</th>
                             <th>Rol Asignado</th>
                             <th class="text-center">Estado</th>
                             <th class="text-center">Fecha Registro</th>
@@ -415,7 +410,6 @@ include '../Includes/sidebar.php';
                                     </div>
                                 </div>
                             </td>
-                            <td class="text-muted small"><?= htmlspecialchars($u['email']) ?></td>
                             <td>
                                 <span class="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill px-3 py-1 fw-bold">
                                     <i class="bi bi-shield-check me-1"></i> <?= htmlspecialchars($u['nombre_rol'] ?? 'Sin Rol') ?>
@@ -524,10 +518,6 @@ include '../Includes/sidebar.php';
                 <div class="mb-3">
                     <label class="form-label small fw-bold">Nombre de Usuario (Para ingresar)</label>
                     <input type="text" name="nombre" id="usr_nombre" class="form-control" minlength="3" maxlength="100" placeholder="Ej: secretaria_ana" required>
-                </div>
-                <div class="mb-3">
-                    <label class="form-label small fw-bold">Correo Institucional</label>
-                    <input type="email" name="email" id="usr_email" class="form-control" maxlength="120" placeholder="ana@urdaneta.edu.ve" required>
                 </div>
                 <div class="mb-3">
                     <label class="form-label small fw-bold">Contraseña <span id="usr_pass_hint" class="text-muted fw-normal d-none">(dejar vacío para conservar actual)</span></label>
@@ -675,7 +665,6 @@ function limpiarModalUsuario() {
     document.getElementById('usr_accion').value = 'crear_usuario';
     document.getElementById('usr_id').value = '';
     document.getElementById('usr_nombre').value = '';
-    document.getElementById('usr_email').value = '';
     document.getElementById('usr_password').value = '';
     document.getElementById('usr_password').required = true;
     document.getElementById('usr_pass_hint').classList.add('d-none');
@@ -690,7 +679,6 @@ function editarUsuario(u) {
     document.getElementById('usr_accion').value = 'editar_usuario';
     document.getElementById('usr_id').value = u.id;
     document.getElementById('usr_nombre').value = u.nombre;
-    document.getElementById('usr_email').value = u.email;
     document.getElementById('usr_password').value = '';
     document.getElementById('usr_password').required = false;
     document.getElementById('usr_pass_hint').classList.remove('d-none');

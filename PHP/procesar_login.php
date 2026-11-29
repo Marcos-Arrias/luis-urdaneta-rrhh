@@ -24,14 +24,14 @@ if ($credencial === '' || $password === '') {
 }
 
 $stmt = $pdo->prepare("
-    SELECT u.id, u.nombre, u.email, u.password_hash, u.activo, ur.rol_id, r.nombre_rol
+    SELECT u.id, u.nombre, u.password_hash, u.activo, ur.rol_id, r.nombre_rol
     FROM usuario u
     LEFT JOIN r_usuario_rol ur ON u.id = ur.usuario_id
     LEFT JOIN rol r ON ur.rol_id = r.id
-    WHERE u.nombre = ? OR u.email = ?
+    WHERE u.nombre = ?
     LIMIT 1
 ");
-$stmt->execute([$credencial, $credencial]);
+$stmt->execute([$credencial]);
 $user = $stmt->fetch();
 
 if ($user && password_verify($password, $user['password_hash']) && (int)$user['activo'] === 1) {
@@ -82,41 +82,4 @@ if ($user && password_verify($password, $user['password_hash']) && (int)$user['a
     header("Location: ../login.php?error=1");
     exit;
 }
-?>
-```
-
----
-
-### 5. `PHP/logout.php` *(Cierre de sesión y auditoría en transacción ACID)*
-```php
-<?php
-require_once 'connection.php';
-
-if (isset($_SESSION['admin_id'])) {
-    try {
-        $pdo->beginTransaction();
-
-        registrarHistorial($pdo, 'usuario', 'LOGIN', 'Cierre de sesión manual (Logout).', $_SESSION['admin_id']);
-
-        $token = $_SESSION['session_token'] ?? '';
-        if ($token !== '') {
-            $pdo->prepare("DELETE FROM sesiones_usuarios WHERE usuario_id = ? AND token = ?")
-                ->execute([$_SESSION['admin_id'], $token]);
-        }
-
-        $pdo->commit();
-    } catch (PDOException $e) {
-        if ($pdo->inTransaction()) $pdo->rollBack();
-    }
-}
-
-$_SESSION = [];
-if (ini_get('session.use_cookies')) {
-    $params = session_get_cookie_params();
-    setcookie(session_name(), '', time() - 42000, $params['path'], $params['domain'], $params['secure'], $params['httponly']);
-}
-session_destroy();
-
-header("Location: ../index.php");
-exit;
 ?>

@@ -85,7 +85,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nodos'])) {
             }
         }
 
-        // Auditoría dentro de la misma transacción ACID antes del COMMIT
         registrarHistorial($pdo, 'Organigrama', 'ACTUALIZAR', "Jerarquía guardada ($guardados trabajadores).");
         $pdo->commit();
         echo json_encode(['success' => true, 'total' => $guardados]);
@@ -174,20 +173,119 @@ include '../Includes/sidebar.php';
 <script src="../JS/OrgChart.js"></script>
 
 <style>
-    #tree-container { width: 100%; height: 750px; background-color: var(--bs-body-tertiary); border-radius: 1rem; border: 1px solid var(--bs-border-color); position: relative; overflow: hidden;}
-    #tree { width: 100%; height: 100%; }
-    
-    [data-bs-theme="dark"] .boc-light rect { fill: #212529 !important; stroke: #495057 !important; }
-    [data-bs-theme="dark"] .boc-light text { fill: #ffffff !important; }
-    [data-bs-theme="dark"] .node rect { fill: #212529 !important; }
-    [data-bs-theme="dark"] .node text { fill: #ffffff !important; }
-    [data-bs-theme="dark"] .boc-search { background-color: #212529 !important; border-color: #495057 !important; color: white !important; }
-    [data-bs-theme="dark"] .boc-search input { color: white !important; }
-    
+    #tree-container {
+        width: 100%;
+        height: 750px;
+        background-color: var(--bs-body-tertiary);
+        border-radius: 1rem;
+        border: 1px solid var(--bs-border-color);
+        position: relative;
+        overflow: hidden;
+    }
+    #tree {
+        width: 100%;
+        height: 100%;
+    }
+
+    /* =====================================================================
+       SINCRONIZACIÓN VISUAL CLARO / OSCURO (ANULA FONDO OSCURO DE "LUBA")
+       ===================================================================== */
+    :root:not([data-bs-theme="dark"]) #tree,
+    :root:not([data-bs-theme="dark"]) #tree > svg,
+    :root:not([data-bs-theme="dark"]) #tree .boc-light,
+    :root:not([data-bs-theme="dark"]) #tree .boc-dark {
+        background-color: var(--bs-tertiary-bg, #f8f9fa) !important;
+        background: var(--bs-tertiary-bg, #f8f9fa) !important;
+    }
+    :root:not([data-bs-theme="dark"]) #tree [data-n-id] > rect,
+    :root:not([data-bs-theme="dark"]) #tree .node > rect {
+        fill: #ffffff !important;
+        stroke: #ced4da !important;
+        stroke-width: 1.5px !important;
+    }
+    :root:not([data-bs-theme="dark"]) #tree [data-n-id]:hover > rect,
+    :root:not([data-bs-theme="dark"]) #tree .node:hover > rect {
+        stroke: var(--bs-primary) !important;
+        stroke-width: 2px !important;
+    }
+    :root:not([data-bs-theme="dark"]) #tree [data-n-id] text {
+        fill: #212529 !important;
+    }
+    :root:not([data-bs-theme="dark"]) #tree [data-n-id] text.field_1 {
+        fill: #495057 !important;
+    }
+    :root:not([data-bs-theme="dark"]) #tree [data-l-id] path,
+    :root:not([data-bs-theme="dark"]) #tree .link path,
+    :root:not([data-bs-theme="dark"]) #tree path.link {
+        stroke: #adb5bd !important;
+        stroke-width: 1.8px !important;
+    }
+
+    /* Modo Oscuro */
+    [data-bs-theme="dark"] #tree,
+    [data-bs-theme="dark"] #tree > svg,
+    [data-bs-theme="dark"] #tree .boc-light,
+    [data-bs-theme="dark"] #tree .boc-dark {
+        background-color: #161a1f !important;
+        background: #161a1f !important;
+    }
+    [data-bs-theme="dark"] #tree [data-n-id] > rect,
+    [data-bs-theme="dark"] #tree .node > rect {
+        fill: #212529 !important;
+        stroke: #495057 !important;
+        stroke-width: 1.5px !important;
+    }
+    [data-bs-theme="dark"] #tree [data-n-id]:hover > rect,
+    [data-bs-theme="dark"] #tree .node:hover > rect {
+        stroke: #0d6efd !important;
+        stroke-width: 2px !important;
+    }
+    [data-bs-theme="dark"] #tree [data-n-id] text {
+        fill: #f8f9fa !important;
+    }
+    [data-bs-theme="dark"] #tree [data-n-id] text.field_1 {
+        fill: #adb5bd !important;
+    }
+    [data-bs-theme="dark"] #tree [data-l-id] path,
+    [data-bs-theme="dark"] #tree .link path,
+    [data-bs-theme="dark"] #tree path.link {
+        stroke: #6c757d !important;
+    }
+    [data-bs-theme="dark"] #tree .boc-search {
+        background-color: #212529 !important;
+        border-color: #495057 !important;
+        color: #ffffff !important;
+    }
+    [data-bs-theme="dark"] #tree .boc-search input {
+        background-color: transparent !important;
+        color: #ffffff !important;
+    }
+
+    /* Opciones visuales del modal (Ocultar Fotos y Blanco y Negro) */
     #tree.hide-avatars image { display: none !important; }
-    #tree.mono-mode .node rect { fill: #ffffff !important; stroke: #000000 !important; stroke-width: 2px !important; }
-    #tree.mono-mode .node text { fill: #000000 !important; }
-    #tree.mono-mode .link { stroke: #000000 !important; stroke-width: 2px !important; }
+    #tree.mono-mode,
+    #tree.mono-mode > svg,
+    #tree.mono-mode .boc-light,
+    #tree.mono-mode .boc-dark {
+        background-color: #ffffff !important;
+        background: #ffffff !important;
+    }
+    #tree.mono-mode [data-n-id] > rect,
+    #tree.mono-mode .node > rect {
+        fill: #ffffff !important;
+        stroke: #000000 !important;
+        stroke-width: 2px !important;
+    }
+    #tree.mono-mode [data-n-id] text,
+    #tree.mono-mode .node text {
+        fill: #000000 !important;
+    }
+    #tree.mono-mode [data-l-id] path,
+    #tree.mono-mode .link path,
+    #tree.mono-mode path.link {
+        stroke: #000000 !important;
+        stroke-width: 2px !important;
+    }
 
     [data-ctrl-ec-id] { opacity: 0 !important; transition: opacity 0.2s ease-in-out; }
     [data-n-id]:hover ~ [data-ctrl-ec-id], [data-ctrl-ec-id]:hover, #tree.mostrar-nexos [data-ctrl-ec-id] {
@@ -424,8 +522,11 @@ include '../Includes/sidebar.php';
 
     OrgChart.SEARCH_PLACEHOLDER = "🔍 Buscar empleado (Nombre, Cargo o Cédula)...";
 
+    const esOscuroInicial = document.documentElement.getAttribute('data-bs-theme') === 'dark';
+
     let chart = new OrgChart(document.getElementById("tree"), {
         template: "luba",
+        mode: esOscuroInicial ? "dark" : "light",
         layout: OrgChart.mixed, 
         enableSearch: true,
         searchFields: ["name", "title", "cedula"],
@@ -491,14 +592,40 @@ include '../Includes/sidebar.php';
         let isMono = document.getElementById('chkMonoMode').checked;
         let isHideIcons = document.getElementById('chkHideIcons').checked;
 
+        svgClone.style.backgroundColor = '#ffffff';
+        svgClone.style.background = '#ffffff';
         svgClone.querySelectorAll('[data-ctrl-ec-id], .boc-expcoll, .expcoll').forEach(el => el.remove());
+
         if (isHideIcons) {
             svgClone.querySelectorAll('image').forEach(img => { img.setAttribute('display', 'none'); img.style.display = 'none'; });
         }
+
         if (isMono) {
-            svgClone.querySelectorAll('[data-n-id] rect, .node rect, rect').forEach(rect => { rect.setAttribute('fill', '#ffffff'); rect.setAttribute('stroke', '#000000'); rect.setAttribute('stroke-width', '2'); });
-            svgClone.querySelectorAll('[data-n-id] text, .node text, text').forEach(text => { text.setAttribute('fill', '#000000'); });
-            svgClone.querySelectorAll('path.link, path').forEach(path => { path.setAttribute('stroke', '#000000'); path.setAttribute('stroke-width', '2'); });
+            svgClone.querySelectorAll('[data-n-id] > rect, .node > rect').forEach(rect => {
+                rect.setAttribute('fill', '#ffffff');
+                rect.setAttribute('stroke', '#000000');
+                rect.setAttribute('stroke-width', '2');
+            });
+            svgClone.querySelectorAll('[data-n-id] text, .node text').forEach(text => {
+                text.setAttribute('fill', '#000000');
+            });
+            svgClone.querySelectorAll('[data-l-id] path, path.link, .link path').forEach(path => {
+                path.setAttribute('stroke', '#000000');
+                path.setAttribute('stroke-width', '2');
+            });
+        } else {
+            svgClone.querySelectorAll('[data-n-id] > rect, .node > rect').forEach(rect => {
+                rect.setAttribute('fill', '#ffffff');
+                rect.setAttribute('stroke', '#adb5bd');
+                rect.setAttribute('stroke-width', '1.5');
+            });
+            svgClone.querySelectorAll('[data-n-id] text, .node text').forEach(text => {
+                text.setAttribute('fill', text.classList.contains('field_1') ? '#495057' : '#212529');
+            });
+            svgClone.querySelectorAll('[data-l-id] path, path.link, .link path').forEach(path => {
+                path.setAttribute('stroke', '#6c757d');
+                path.setAttribute('stroke-width', '1.8');
+            });
         }
         return svgClone;
     }
