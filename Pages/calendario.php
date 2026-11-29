@@ -102,8 +102,9 @@ $intervalos_ordenados = [];
 
 foreach ($turnos_raw as $t) {
     $clave24 = $t['hora_inicio'] . '|' . $t['hora_fin'];
-    $intervalo = date('h:i A', strtotime($t['hora_inicio'])) . ' - ' . date('h:i A', strtotime($t['hora_fin']));
-    $intervalos_ordenados[$clave24] = $intervalo;
+    $hIniFmt = date('h:i A', strtotime($t['hora_inicio']));
+    $hFinFmt = date('h:i A', strtotime($t['hora_fin']));
+    $intervalos_ordenados[$clave24] = ['ini' => $hIniFmt, 'fin' => $hFinFmt, 'txt' => "$hIniFmt - $hFinFmt"];
     $matriz[$clave24][$t['dia_semana']][] = $t;
 }
 ksort($intervalos_ordenados);
@@ -117,15 +118,16 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
 
 <style>
 .schedule-grid { display: flex; overflow-x: auto; gap: 1rem; padding-bottom: 1rem; }
-.day-col { flex: 1; min-width: 250px; background: var(--bs-body-tertiary); border-radius: 1.2rem; padding: 1rem; border: 1px solid var(--bs-border-color); }
+.day-col { flex: 1; min-width: 270px; background: var(--bs-body-tertiary); border-radius: 1.2rem; padding: 1rem; border: 1px solid var(--bs-border-color); }
 .day-header { text-align: center; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 1rem; padding-bottom: 0.5rem; border-bottom: 2px dashed var(--bs-border-color); }
-.shift-card { background: var(--bs-body-bg); border-radius: 1rem; padding: 1rem; margin-bottom: 1rem; border-left: 5px solid; box-shadow: 0 4px 15px rgba(0,0,0,0.05); cursor: pointer; transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1); position: relative; overflow: hidden; color: #fff;}
+.shift-card { background: var(--bs-body-bg); border-radius: 1rem; padding: 0.9rem 1rem; margin-bottom: 1rem; border-left: 5px solid; box-shadow: 0 4px 15px rgba(0,0,0,0.05); cursor: pointer; transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1); position: relative; overflow: hidden; color: #fff; }
 .shift-card.bg-warning { color: #000 !important; }
 .shift-card:hover { transform: translateY(-5px); box-shadow: 0 10px 25px rgba(0,0,0,0.1); }
-.shift-time { font-size: 0.8rem; font-weight: 700; opacity: 0.9; display: flex; align-items: center; margin-bottom: 0.5rem; }
-.shift-title { font-weight: 800; font-size: 1.1rem; margin-bottom: 0.2rem; }
-.shift-count { position: absolute; right: 1rem; top: 1rem; background: rgba(0,0,0,0.2); color: inherit; font-weight: bold; border-radius: 50px; padding: 0.2rem 0.6rem; font-size: 0.8rem; }
-.badge-member { background: rgba(0,0,0,0.15); color: inherit; border: 1px solid rgba(255,255,255,0.2); font-size:0.75rem; font-weight: 600; padding: 3px 8px;}
+.shift-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem; margin-bottom: 0.45rem; }
+.shift-time { font-size: 0.78rem; font-weight: 700; opacity: 0.95; display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; line-height: 1.25; min-width: 0; }
+.shift-count { flex-shrink: 0; background: rgba(0,0,0,0.22); color: inherit; font-weight: 700; border-radius: 50px; padding: 0.2rem 0.6rem; font-size: 0.78rem; white-space: nowrap; }
+.shift-title { font-weight: 800; font-size: 1.08rem; margin-bottom: 0.25rem; overflow-wrap: anywhere; }
+.badge-member { background: rgba(0,0,0,0.15); color: inherit; border: 1px solid rgba(255,255,255,0.2); font-size: 0.75rem; font-weight: 600; padding: 3px 8px; }
 .bg-primary { border-left-color: #0d6efd !important; } .bg-success { border-left-color: #198754 !important; } .bg-danger { border-left-color: #dc3545 !important; } .bg-warning { border-left-color: #ffc107 !important; }
 </style>
 
@@ -163,16 +165,23 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
         <div class="day-header <?= ($dia=='Sábado'||$dia=='Domingo')?'text-danger':'text-primary' ?>"><?= $dia ?></div>
         <?php 
         $hay_turnos = false;
-        foreach ($intervalos_ordenados as $clave24 => $hora): 
+        foreach ($intervalos_ordenados as $clave24 => $horaInfo): 
             if (isset($matriz[$clave24][$dia])): 
                 $hay_turnos = true;
                 $empleados = $matriz[$clave24][$dia]; 
                 $total = count($empleados);
                 $color = in_array($empleados[0]['color_fondo'], $colores_validos, true) ? $empleados[0]['color_fondo'] : 'bg-primary';
         ?>
-            <div class="shift-card <?= htmlspecialchars($color) ?>" onclick='abrirModalGestion(<?= htmlspecialchars(json_encode($empleados), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode($dia), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode($hora), ENT_QUOTES, 'UTF-8') ?>)'>
-                <div class="shift-count"><i class="bi bi-people-fill"></i> <?= $total ?></div>
-                <div class="shift-time"><i class="bi bi-clock-fill me-1"></i> <?= str_replace("-", "<i class='bi bi-arrow-right mx-1'></i>", htmlspecialchars($hora)) ?></div>
+            <div class="shift-card <?= htmlspecialchars($color) ?>" onclick='abrirModalGestion(<?= htmlspecialchars(json_encode($empleados), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode($dia), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode($horaInfo['txt']), ENT_QUOTES, 'UTF-8') ?>)'>
+                <div class="shift-card-top">
+                    <div class="shift-time">
+                        <i class="bi bi-clock-fill"></i>
+                        <span class="text-nowrap"><?= htmlspecialchars($horaInfo['ini']) ?></span>
+                        <i class="bi bi-arrow-right"></i>
+                        <span class="text-nowrap"><?= htmlspecialchars($horaInfo['fin']) ?></span>
+                    </div>
+                    <div class="shift-count"><i class="bi bi-people-fill me-1"></i><?= $total ?></div>
+                </div>
                 <div class="shift-title"><?= htmlspecialchars($empleados[0]['actividad']) ?></div>
                 <div class="d-flex flex-wrap gap-1 mt-2">
                     <?php 
@@ -224,8 +233,15 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
 const PUEDE_EDITAR_CAL = <?= $puedeEditar ? 'true' : 'false' ?>;
 const PUEDE_ELIMINAR_CAL = <?= $puedeEliminar ? 'true' : 'false' ?>;
 
+function limpiarOpcionesTempPersonal() {
+    const sel = document.getElementById("personal_id");
+    if (!sel) return;
+    sel.querySelectorAll('option[data-temp="1"]').forEach(o => o.remove());
+}
+
 function limpiarFormularioTurno() {
     if (!document.getElementById("accion")) return;
+    limpiarOpcionesTempPersonal();
     document.getElementById("tituloModalTurno").innerText = "Asignar Turno";
     document.getElementById("accion").value = "crear";
     document.getElementById("turno_id").value = "";
@@ -235,13 +251,25 @@ function limpiarFormularioTurno() {
     document.getElementById("actividad").value = "";
     document.getElementById("color_fondo").value = "bg-primary";
 }
+
 function cargarEdicion(datos) {
     if (!PUEDE_EDITAR_CAL || !document.getElementById("accion")) return;
     bootstrap.Modal.getInstance(document.getElementById('modalGestionGrupo'))?.hide();
+    limpiarOpcionesTempPersonal();
+
     document.getElementById("tituloModalTurno").innerText = "Editar Turno";
     document.getElementById("accion").value = "editar";
     document.getElementById("turno_id").value = datos.id;
-    document.getElementById("personal_id").value = datos.personal_id;
+
+    const selPers = document.getElementById("personal_id");
+    const pidStr = String(datos.personal_id);
+    if (selPers && !Array.from(selPers.options).some(o => o.value === pidStr)) {
+        const tempOpt = new Option(`${datos.apellidos}, ${datos.nombres} (No activo)`, pidStr, true, true);
+        tempOpt.setAttribute('data-temp', '1');
+        selPers.add(tempOpt);
+    }
+    if (selPers) selPers.value = pidStr;
+
     document.getElementById("dia_semana").value = datos.dia_semana;
     document.getElementById("hora_inicio").value = datos.hora_inicio ? datos.hora_inicio.substring(0, 5) : '';
     document.getElementById("hora_fin").value = datos.hora_fin ? datos.hora_fin.substring(0, 5) : '';
@@ -249,10 +277,12 @@ function cargarEdicion(datos) {
     document.getElementById("color_fondo").value = datos.color_fondo;
     new bootstrap.Modal(document.getElementById('modalTurno')).show();
 }
+
 function eliminarTurno(id) {
     if (!PUEDE_ELIMINAR_CAL) return;
     if (confirm('¿Eliminar turno?')) { document.getElementById('delete_id').value = id; document.getElementById('formEliminar').submit(); }
 }
+
 function abrirModalGestion(empleados, dia, hora) {
     document.getElementById('grupoDia').textContent = dia;
     document.getElementById('grupoHora').textContent = hora;
