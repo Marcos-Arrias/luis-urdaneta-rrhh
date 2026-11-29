@@ -1,7 +1,15 @@
 <?php
 require_once '../PHP/connection.php';
+exigirAccesoVista($pdo, '/Pages/historial.php', 'LEER');
+
 try {
-    $historial = $pdo->query("SELECT h.*, u.username as nombre_usuario FROM historial_auditoria h LEFT JOIN usuarios_sistema u ON h.usuario_id = u.id ORDER BY h.fecha_evento DESC LIMIT 50")->fetchAll();
+    $historial = $pdo->query("
+        SELECT a.*, u.nombre AS nombre_usuario 
+        FROM auditoria_logs a 
+        LEFT JOIN usuario u ON a.usuario_id = u.id 
+        ORDER BY a.fecha_hora DESC 
+        LIMIT 50
+    ")->fetchAll();
 } catch (PDOException $e) { $historial = []; }
 
 include '../Includes/header.php'; include '../Includes/sidebar.php';
@@ -41,11 +49,11 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
                     <div class="timeline-content">
                         <div class="d-flex justify-content-between mb-2">
                             <span class="badge <?= $bg ?>-subtle text-<?= str_replace(' text-dark','',$bg) ?> rounded-pill px-3 py-2 fw-bold">
-                                <?= $h['accion'] ?> EN <?= strtoupper($h['tabla_afectada']) ?>
+                                <?= htmlspecialchars($h['accion']) ?> EN <?= strtoupper(htmlspecialchars($h['tabla_afectada'])) ?>
                             </span>
-                            <span class="timeline-date"><i class="bi bi-clock me-1"></i> <?= date('d M, h:i A', strtotime($h['fecha_evento'])) ?></span>
+                            <span class="timeline-date"><i class="bi bi-clock me-1"></i> <?= date('d M, h:i A', strtotime($h['fecha_hora'])) ?></span>
                         </div>
-                        <p class="mb-3 fs-6"><?= htmlspecialchars($h['descripcion_detallada']) ?></p>
+                        <p class="mb-3 fs-6"><?= htmlspecialchars($h['detalle'] ?? $h['accion']) ?></p>
                         <div class="d-flex align-items-center">
                             <div class="avatar-thumb bg-secondary text-white d-flex align-items-center justify-content-center rounded-circle me-2" style="width:25px;height:25px;font-size:0.7rem;">
                                 <?= strtoupper(substr($h['nombre_usuario'] ?? 'S', 0, 1)) ?>

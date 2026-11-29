@@ -1,38 +1,75 @@
 <?php
 require_once '../PHP/connection.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['accion'])) {
-    if ($_POST['accion'] === 'crear_cargo') {
-        $nombre = trim($_POST['nombre'] ?? '');
-        $tipo_id = intval($_POST['tipo_personal_id'] ?? 0);
-        $desc = trim($_POST['descripcion'] ?? 'Cátedra / Función institucional.');
+exigirAccesoVista($pdo, '/Pages/configuracion.php', 'LEER');
+$uid = $_SESSION['admin_id'] ?? 0;
+$puedeCrearCargo    = tienePermisoVista($pdo, $uid, '/Pages/configuracion.php', 'CREAR');
+$puedeEliminarCargo = tienePermisoVista($pdo, $uid, '/Pages/configuracion.php', 'ELIMINAR');
+$puedeExportar      = tienePermisoVista($pdo, $uid, '/PHP/exportar.php', 'EXPORTAR');
+$puedeImportar      = tienePermisoVista($pdo, $uid, '/PHP/importar.php', 'CREAR');
 
-        if (!empty($nombre) && $tipo_id > 0) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['accion'])) {
+    exigirCSRF();
+
+    if ($_POST['accion'] === 'crear_cargo') {
+        if (!$puedeCrearCargo) {
+            http_response_code(403);
+            die("Acceso denegado (HTTP 403): Sin permiso para crear cargos.");
+        }
+        $nombre  = substr(trim($_POST['nombre'] ?? ''), 0, 100);
+        $tipo_id = intval($_POST['tipo_personal_id'] ?? 0);
+        $desc    = substr(trim($_POST['descripcion'] ?? 'Cátedra / Función institucional.'), 0, 255);
+
+        if ($nombre !== '' && $tipo_id > 0) {
             try {
-                $pdo->beginTransaction();
-                $stmt = $pdo->prepare("INSERT INTO cat_cargos_areas (tipo_personal_id, nombre, descripcion) VALUES (?, ?, ?)");
-                $stmt->execute([$tipo_id, $nombre, $desc]);
-                registrarHistorial($pdo, 'Catálogos', 'CREAR', "Creó el cargo: $nombre", $pdo->lastInsertId());
-                $pdo->commit();
-                header("Location: configuracion.php?msg=cargo_creado#cargos"); exit;
+                $chkTipo = $pdo->prepare("SELECT id FROM cat_tipos_personal WHERE id = ? LIMIT 1");
+                $chkTipo->execute([$tipo_id]);
+                if ($chkTipo->fetchColumn()) {
+                    $chkDup = $pdo->prepare("SELECT id FROM cat_cargos_areas WHERE tipo_personal_id = ? AND LOWER(nombre) = LOWER(?) LIMIT 1");
+                    $chkDup->execute([$tipo_id, $nombre]);
+                    if ($chkDup->fetchColumn()) {
+                        header("Location: configuracion.php?msg=cargo_duplicado#cargos");
+                        exit;
+                    }
+
+                    $pdo->beginTransaction();
+                    $stmt = $pdo->prepare("INSERT INTO cat_cargos_areas (tipo_personal_id, nombre, descripcion) VALUES (?, ?, ?)");
+                    $stmt->execute([$tipo_id, $nombre, $desc]);
+                    registrarHistorial($pdo, 'Catálogos', 'CREAR', "Creó el cargo: $nombre", $pdo->lastInsertId());
+                    $pdo->commit();
+                    header("Location: configuracion.php?msg=cargo_creado#cargos");
+                    exit;
+                }
             } catch (PDOException $e) {
                 if ($pdo->inTransaction()) $pdo->rollBack();
-                die("Error DB: " . $e->getMessage());
+                die("Error DB: " . htmlspecialchars($e->getMessage()));
             }
         }
     }
 
     if ($_POST['accion'] === 'eliminar_cargo') {
-        try {
-            $pdo->beginTransaction();
-            $pdo->prepare("DELETE FROM cat_cargos_areas WHERE id=?")->execute([$_POST['id']]);
-            registrarHistorial($pdo, 'Catálogos', 'ELIMINAR', 'Se eliminó un cargo del catálogo.', $_POST['id']);
-            $pdo->commit();
-            header("Location: configuracion.php?msg=cargo_eliminado#cargos"); exit;
-        } catch (PDOException $e) {
-            if ($pdo->inTransaction()) $pdo->rollBack();
-            if ($e->getCode() == 23000) { header("Location: configuracion.php?msg=cargo_en_uso#cargos"); exit; }
-            else { die("Error: " . $e->getMessage()); }
+        if (!$puedeEliminarCargo) {
+            http_response_code(403);
+            die("Acceso denegado (HTTP 403): Sin permiso para eliminar cargos.");
+        }
+        $cargoDelId = intval($_POST['id'] ?? 0);
+        if ($cargoDelId > 0) {
+            try {
+                $pdo->beginTransaction();
+                $pdo->prepare("DELETE FROM cat_cargos_areas WHERE id=?")->execute([$cargoDelId]);
+                registrarHistorial($pdo, 'Catálogos', 'ELIMINAR', 'Se eliminó un cargo del catálogo.', $cargoDelId);
+                $pdo->commit();
+                header("Location: configuracion.php?msg=cargo_eliminado#cargos");
+                exit;
+            } catch (PDOException $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                if ($e->getCode() == 23000) {
+                    header("Location: configuracion.php?msg=cargo_en_uso#cargos");
+                    exit;
+                } else {
+                    die("Error: " . htmlspecialchars($e->getMessage()));
+                }
+            }
         }
     }
 }
@@ -46,7 +83,12 @@ $cargos = $pdo->query("
 ")->fetchAll();
 
 $tipos_personal = $pdo->query("SELECT * FROM cat_tipos_personal ORDER BY id ASC")->fetchAll();
-$personal_lista = $pdo->query("SELECT id, cedula, CONCAT(apellidos, ', ', nombres) as nombre FROM personal WHERE estado_laboral='Activo' ORDER BY apellidos ASC")->fetchAll();
+$personal_lista = $puedeImportar
+    ? $pdo->query("SELECT id, cedula, CONCAT(apellidos, ', ', nombres) as nombre FROM personal WHERE estado_laboral='Activo' ORDER BY apellidos ASC")->fetchAll()
+    : [];
+
+$tiposPermitidosExport = $puedeExportar ? obtenerTiposPersonalPermitidos($pdo, $uid, 'LEER') : [];
+$verOrganigrama = tienePermisoVista($pdo, $uid, '/Pages/organigrama.php', 'LEER');
 
 include '../Includes/header.php'; 
 include '../Includes/sidebar.php';
@@ -67,12 +109,13 @@ include '../Includes/sidebar.php';
     <?php 
     $alertas = [
         'cargo_creado'    => ['class' => 'alert-success', 'text' => 'Cargo registrado correctamente.'],
+        'cargo_duplicado' => ['class' => 'alert-warning', 'text' => 'Ese cargo o materia ya existe en esta categoría.'],
         'cargo_eliminado' => ['class' => 'alert-success', 'text' => 'Cargo eliminado con éxito.'],
         'cargo_en_uso'    => ['class' => 'alert-danger',  'text' => 'No se puede eliminar: Personal asignado activo.'],
         'import_csv_ok'   => ['class' => 'alert-success', 'text' => 'Nómina importada masivamente desde Excel (.csv).'],
         'import_doc_ok'   => ['class' => 'alert-success', 'text' => 'Archivo guardado en el expediente del trabajador.'],
         'import_json_ok'  => ['class' => 'alert-success', 'text' => 'Copia de seguridad restaurada correctamente.'],
-        'import_err'      => ['class' => 'alert-danger',  'text' => 'Error al procesar el archivo. Verifique la estructura del documento.']
+        'import_err'      => ['class' => 'alert-danger',  'text' => 'Error al procesar el archivo. Verifique la estructura o extensión permitida del documento.']
     ];
     $m = $_GET['msg'];
     if (isset($alertas[$m])): ?>
@@ -86,8 +129,12 @@ include '../Includes/sidebar.php';
 <ul class="nav nav-pills mb-4 gap-2" id="ajustesTab" role="tablist">
     <li class="nav-item"><button class="nav-link active fw-bold" data-bs-toggle="pill" data-bs-target="#apariencia"><i class="bi bi-palette me-1"></i> Apariencia</button></li>
     <li class="nav-item"><button class="nav-link fw-bold" data-bs-toggle="pill" data-bs-target="#cargos"><i class="bi bi-tags me-1"></i> Cargos y Materias</button></li>
+    <?php if ($puedeExportar && !empty($tiposPermitidosExport)): ?>
     <li class="nav-item"><button class="nav-link fw-bold" data-bs-toggle="pill" data-bs-target="#exportar"><i class="bi bi-cloud-arrow-down me-1"></i> Exportar</button></li>
+    <?php endif; ?>
+    <?php if ($puedeImportar): ?>
     <li class="nav-item"><button class="nav-link fw-bold text-success" data-bs-toggle="pill" data-bs-target="#importar"><i class="bi bi-cloud-arrow-up me-1"></i> Importar y Respaldos</button></li>
+    <?php endif; ?>
     <li class="nav-item"><button class="nav-link fw-bold" data-bs-toggle="pill" data-bs-target="#atajos"><i class="bi bi-keyboard me-1"></i> Atajos</button></li>
     <li class="nav-item"><button class="nav-link fw-bold" data-bs-toggle="pill" data-bs-target="#tutorial"><i class="bi bi-compass me-1"></i> Tutorial</button></li>
 </ul>
@@ -152,7 +199,6 @@ include '../Includes/sidebar.php';
         </div>
 
         <div class="row g-3">
-            <!-- TEMA VISUAL -->
             <div class="col-md-4">
                 <div class="card shadow-sm border-0 h-100 border-bottom border-4 border-info">
                     <div class="card-body text-center py-4 d-flex flex-column justify-content-center align-items-center">
@@ -167,7 +213,6 @@ include '../Includes/sidebar.php';
                 </div>
             </div>
 
-            <!-- COLOR DEL MENÚ -->
             <div class="col-md-4">
                 <div class="card shadow-sm border-0 h-100 border-bottom border-4 border-primary">
                     <div class="card-body text-center py-4">
@@ -186,7 +231,6 @@ include '../Includes/sidebar.php';
                 </div>
             </div>
 
-            <!-- COLOR DE ACENTO -->
             <div class="col-md-4">
                 <div class="card shadow-sm border-0 h-100 border-bottom border-4 border-info">
                     <div class="card-body text-center py-4">
@@ -206,7 +250,6 @@ include '../Includes/sidebar.php';
                 </div>
             </div>
 
-            <!-- ESTILO DE CONTENEDORES -->
             <div class="col-md-4">
                 <div class="card shadow-sm border-0 h-100 border-bottom border-4 border-warning">
                     <div class="card-body text-center py-4">
@@ -222,7 +265,6 @@ include '../Includes/sidebar.php';
                 </div>
             </div>
 
-            <!-- FONDO AMBIENTAL -->
             <div class="col-md-4">
                 <div class="card shadow-sm border-0 h-100 border-bottom border-4 border-primary">
                     <div class="card-body text-center py-4">
@@ -237,7 +279,6 @@ include '../Includes/sidebar.php';
                 </div>
             </div>
 
-            <!-- FORMA DE BOTONES -->
             <div class="col-md-4">
                 <div class="card shadow-sm border-0 h-100 border-bottom border-4 border-success">
                     <div class="card-body text-center py-4">
@@ -251,7 +292,6 @@ include '../Includes/sidebar.php';
                 </div>
             </div>
 
-            <!-- BARRA SUPERIOR -->
             <div class="col-md-4">
                 <div class="card shadow-sm border-0 h-100 border-bottom border-4 border-info">
                     <div class="card-body text-center py-4">
@@ -265,7 +305,6 @@ include '../Includes/sidebar.php';
                 </div>
             </div>
 
-            <!-- INDICADOR DEL MENÚ -->
             <div class="col-md-4">
                 <div class="card shadow-sm border-0 h-100 border-bottom border-4 border-warning">
                     <div class="card-body text-center py-4">
@@ -279,7 +318,6 @@ include '../Includes/sidebar.php';
                 </div>
             </div>
 
-            <!-- FUENTE DEL SISTEMA -->
             <div class="col-md-4">
                 <div class="card shadow-sm border-0 h-100 border-bottom border-4 border-success">
                     <div class="card-body text-center py-4">
@@ -295,7 +333,6 @@ include '../Includes/sidebar.php';
                 </div>
             </div>
 
-            <!-- REDONDEADO DE BORDES (RESTAURADO) -->
             <div class="col-md-4">
                 <div class="card shadow-sm border-0 h-100 border-bottom border-4 border-secondary">
                     <div class="card-body py-4">
@@ -311,7 +348,6 @@ include '../Includes/sidebar.php';
                 </div>
             </div>
 
-            <!-- DENSIDAD DE TABLAS (RESTAURADO) -->
             <div class="col-md-4">
                 <div class="card shadow-sm border-0 h-100 border-bottom border-4 border-secondary">
                     <div class="card-body py-4">
@@ -327,7 +363,6 @@ include '../Includes/sidebar.php';
                 </div>
             </div>
 
-            <!-- TAMAÑO DE FUENTE (RESTAURADO) -->
             <div class="col-md-4">
                 <div class="card shadow-sm border-0 h-100 border-bottom border-4 border-danger">
                     <div class="card-body py-4">
@@ -343,7 +378,6 @@ include '../Includes/sidebar.php';
                 </div>
             </div>
 
-            <!-- ACCESIBILIDAD Y RESTABLECER -->
             <div class="col-12">
                 <div class="card shadow-sm border-0 border-start border-4 border-primary bg-body-tertiary">
                     <div class="card-body py-3 d-flex flex-wrap justify-content-between align-items-center gap-3">
@@ -376,9 +410,11 @@ include '../Includes/sidebar.php';
                         </div>
                     </div>
                     <div class="col-md-3">
+                        <?php if ($puedeCrearCargo): ?>
                         <button class="btn btn-success w-100 fw-bold shadow-sm" data-bs-toggle="modal" data-bs-target="#modalCrearCargo">
                             <i class="bi bi-plus-circle me-1"></i> Nuevo Cargo
                         </button>
+                        <?php endif; ?>
                     </div>
                 </div>
             </div>
@@ -389,7 +425,7 @@ include '../Includes/sidebar.php';
                 <div class="table-responsive">
                     <table class="table table-hover mb-0 align-middle" id="tablaCargos">
                         <thead class="table-light text-secondary">
-                            <tr><th class="ps-4">Cargo / Materia</th><th>Descripción</th><th>Categoría</th><th class="text-center">Personal Asignado</th><th class="text-center">Acción</th></tr>
+                            <tr><th class="ps-4">Cargo / Materia</th><th>Descripción</th><th>Categoría</th><th class="text-center">Personal Asignado</th><?php if ($puedeEliminarCargo): ?><th class="text-center">Acción</th><?php endif; ?></tr>
                         </thead>
                         <tbody>
                             <?php foreach ($cargos as $c): ?>
@@ -397,13 +433,16 @@ include '../Includes/sidebar.php';
                                 <td class="ps-4 fw-bold"><?= htmlspecialchars($c['nombre']) ?></td>
                                 <td class="text-muted small"><?= htmlspecialchars($c['descripcion'] ?? 'Sin descripción') ?></td>
                                 <td><span class="badge bg-secondary"><?= htmlspecialchars($c['tipo']) ?></span></td>
-                                <td class="text-center"><span class="badge rounded-pill bg-body-secondary text-body border px-3"><i class="bi bi-people me-1"></i> <?= $c['total_asignados'] ?></span></td>
+                                <td class="text-center"><span class="badge rounded-pill bg-body-secondary text-body border px-3"><i class="bi bi-people me-1"></i> <?= (int)$c['total_asignados'] ?></span></td>
+                                <?php if ($puedeEliminarCargo): ?>
                                 <td class="text-center">
                                     <form action="" method="POST" onsubmit="return confirm('¿Seguro que desea eliminar?');">
-                                        <input type="hidden" name="accion" value="eliminar_cargo"><input type="hidden" name="id" value="<?= $c['id'] ?>">
+                                        <?= campoCSRF() ?>
+                                        <input type="hidden" name="accion" value="eliminar_cargo"><input type="hidden" name="id" value="<?= (int)$c['id'] ?>">
                                         <button class="btn btn-sm btn-outline-danger" <?= $c['total_asignados'] > 0 ? 'title="En uso (Bloqueado)"' : '' ?>><i class="bi bi-trash"></i></button>
                                     </form>
                                 </td>
+                                <?php endif; ?>
                             </tr>
                             <?php endforeach; ?>
                         </tbody>
@@ -413,7 +452,8 @@ include '../Includes/sidebar.php';
         </div>
     </div>
 
-    <!-- PESTAÑA 3: EXPORTAR COMPLETA -->
+    <!-- PESTAÑA 3: EXPORTAR -->
+    <?php if ($puedeExportar && !empty($tiposPermitidosExport)): ?>
     <div class="tab-pane fade" id="exportar">
         <div class="card shadow-sm border-0 mb-4 border-top border-4 border-primary">
             <div class="card-body p-4">
@@ -424,10 +464,10 @@ include '../Includes/sidebar.php';
                     <div class="col-md-6">
                         <label class="form-label fw-bold">1. Filtrar Personal:</label>
                         <select id="filtroExportPersonal" class="form-select form-select-lg shadow-sm">
-                            <option value="todos">📋 Todo el Personal (Directorio General)</option>
-                            <option value="1">👨‍🏫 Solo Personal Docente</option>
-                            <option value="2">🏢 Solo Personal Administrativo</option>
-                            <option value="3">🛠️ Solo Personal Obrero</option>
+                            <option value="todos">📋 Todo el Personal Autorizado</option>
+                            <?php if (in_array(1, $tiposPermitidosExport, true)): ?><option value="1">👨‍🏫 Solo Personal Docente</option><?php endif; ?>
+                            <?php if (in_array(2, $tiposPermitidosExport, true)): ?><option value="2">🏢 Solo Personal Administrativo</option><?php endif; ?>
+                            <?php if (in_array(3, $tiposPermitidosExport, true)): ?><option value="3">🛠️ Solo Personal Obrero</option><?php endif; ?>
                         </select>
                     </div>
                 </div>
@@ -488,6 +528,7 @@ include '../Includes/sidebar.php';
                         </div>
                     </div>
                     
+                    <?php if ($verOrganigrama): ?>
                     <div class="col-md-12 col-lg-4">
                         <div class="card text-center p-3 h-100 border-secondary shadow-sm">
                             <i class="bi bi-diagram-3-fill fs-1 mb-2 text-primary"></i>
@@ -496,12 +537,15 @@ include '../Includes/sidebar.php';
                             <button onclick="window.location.href='organigrama.php'" class="btn btn-outline-primary btn-sm w-100 mt-auto fw-bold"><i class="bi bi-eye"></i> Ir al Editor</button>
                         </div>
                     </div>
+                    <?php endif; ?>
                 </div>
             </div>
         </div>
     </div>
+    <?php endif; ?>
 
-    <!-- PESTAÑA 4: IMPORTAR Y RESPALDOS COMPLETA -->
+    <!-- PESTAÑA 4: IMPORTAR Y RESPALDOS (CON CSRF) -->
+    <?php if ($puedeImportar): ?>
     <div class="tab-pane fade" id="importar">
         <div class="row g-4">
             <div class="col-lg-6">
@@ -518,6 +562,7 @@ include '../Includes/sidebar.php';
                             </ul>
                         </div>
                         <form action="../PHP/importar.php" method="POST" enctype="multipart/form-data">
+                            <?= campoCSRF() ?>
                             <input type="hidden" name="tipo_importacion" value="csv_personal">
                             <div class="mb-3">
                                 <label class="form-label small fw-bold">Seleccionar Archivo (.csv):</label>
@@ -537,18 +582,19 @@ include '../Includes/sidebar.php';
                         <div class="alert alert-primary bg-primary-subtle text-primary-emphasis border-0 small mb-3">
                             <strong><i class="bi bi-shield-check me-1"></i> Guardado Organizado:</strong>
                             <ul class="mb-0 ps-3 mt-1">
-                                <li>Formatos permitidos: <code>JPG, PNG, PDF, WEBP</code>.</li>
+                                <li>Formatos permitidos: <code>JPG, PNG, PDF, WEBP, DOC, DOCX, XLS, XLSX</code>.</li>
                                 <li>Se almacena en la carpeta <code>documentos/</code> y aparece automáticamente en el Archivo Digital.</li>
                             </ul>
                         </div>
                         <form action="../PHP/importar.php" method="POST" enctype="multipart/form-data">
+                            <?= campoCSRF() ?>
                             <input type="hidden" name="tipo_importacion" value="documento_personal">
                             <div class="row g-2 mb-2">
                                 <div class="col-md-7">
                                     <label class="form-label small fw-bold">Trabajador Destino:</label>
                                     <select name="personal_id" class="form-select form-select-sm" required>
                                         <option value="">Seleccione personal...</option>
-                                        <?php foreach ($personal_lista as $p): ?><option value="<?= $p['id'] ?>">V-<?= $p['cedula'] ?> - <?= htmlspecialchars($p['nombre']) ?></option><?php endforeach; ?>
+                                        <?php foreach ($personal_lista as $p): ?><option value="<?= (int)$p['id'] ?>">V-<?= htmlspecialchars($p['cedula']) ?> - <?= htmlspecialchars($p['nombre']) ?></option><?php endforeach; ?>
                                     </select>
                                 </div>
                                 <div class="col-md-5">
@@ -562,7 +608,7 @@ include '../Includes/sidebar.php';
                             </div>
                             <div class="mb-3">
                                 <label class="form-label small fw-bold">Seleccionar Archivo:</label>
-                                <input type="file" name="archivo_adjunto" class="form-control form-control-sm" accept=".jpg,.jpeg,.png,.pdf,.webp" required>
+                                <input type="file" name="archivo_adjunto" class="form-control form-control-sm" accept=".jpg,.jpeg,.png,.pdf,.webp,.doc,.docx,.xls,.xlsx" required>
                             </div>
                             <button type="submit" class="btn btn-primary w-100 fw-bold btn-sm"><i class="bi bi-upload me-1"></i> Guardar Archivo</button>
                         </form>
@@ -580,6 +626,7 @@ include '../Includes/sidebar.php';
                             Al subir un archivo de respaldo, el sistema restaurará los datos principales del personal, sus cargos, contactos, tallas, cuentas bancarias, turno y datos médicos.
                         </div>
                         <form action="../PHP/importar.php" method="POST" enctype="multipart/form-data" class="d-flex flex-wrap gap-2">
+                            <?= campoCSRF() ?>
                             <input type="hidden" name="tipo_importacion" value="json_restore">
                             <input type="file" name="archivo_json" class="form-control flex-grow-1" accept=".json" required>
                             <button type="submit" class="btn btn-warning fw-bold text-dark text-nowrap"><i class="bi bi-arrow-repeat me-1"></i> Iniciar Restauración</button>
@@ -589,6 +636,7 @@ include '../Includes/sidebar.php';
             </div>
         </div>
     </div>
+    <?php endif; ?>
 
     <!-- PESTAÑA 5: ATAJOS -->
     <div class="tab-pane fade" id="atajos">
@@ -623,22 +671,25 @@ include '../Includes/sidebar.php';
 </div>
 
 <!-- MODAL CREAR NUEVO CARGO -->
+<?php if ($puedeCrearCargo): ?>
 <div class="modal fade" id="modalCrearCargo" tabindex="-1">
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content border-0 shadow">
             <div class="modal-header bg-success text-white"><h5 class="modal-title"><i class="bi bi-plus-circle me-2"></i>Nuevo Cargo / Materia</h5><button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button></div>
             <form action="" method="POST">
                 <div class="modal-body bg-body-tertiary">
+                    <?= campoCSRF() ?>
                     <input type="hidden" name="accion" value="crear_cargo">
-                    <div class="mb-3"><label class="form-label small fw-bold">Categoría de Personal</label><select name="tipo_personal_id" class="form-select" required><option value="">Seleccione categoría...</option><?php foreach ($tipos_personal as $tp): ?><option value="<?= $tp['id'] ?>"><?= htmlspecialchars($tp['nombre']) ?></option><?php endforeach; ?></select></div>
-                    <div class="mb-3"><label class="form-label small fw-bold">Nombre del Cargo o Materia</label><input type="text" name="nombre" class="form-control" placeholder="Ej: Química General" required></div>
-                    <div class="mb-2"><label class="form-label small fw-bold">Descripción</label><textarea name="descripcion" class="form-control" rows="2"></textarea></div>
+                    <div class="mb-3"><label class="form-label small fw-bold">Categoría de Personal</label><select name="tipo_personal_id" class="form-select" required><option value="">Seleccione categoría...</option><?php foreach ($tipos_personal as $tp): ?><option value="<?= (int)$tp['id'] ?>"><?= htmlspecialchars($tp['nombre']) ?></option><?php endforeach; ?></select></div>
+                    <div class="mb-3"><label class="form-label small fw-bold">Nombre del Cargo o Materia</label><input type="text" name="nombre" class="form-control" maxlength="100" placeholder="Ej: Química General" required></div>
+                    <div class="mb-2"><label class="form-label small fw-bold">Descripción</label><textarea name="descripcion" class="form-control" maxlength="255" rows="2"></textarea></div>
                 </div>
                 <div class="modal-footer"><button type="submit" class="btn btn-success w-100 fw-bold">Guardar en Catálogo</button></div>
             </form>
         </div>
     </div>
 </div>
+<?php endif; ?>
 
 <script>
 document.getElementById('buscarCargo')?.addEventListener('input', function(e) {
@@ -649,8 +700,10 @@ function filtrarTipoCargo(tipo) {
     document.querySelectorAll('#tablaCargos tbody tr').forEach(tr => { tr.style.display = (tipo === 'todos' || tr.getAttribute('data-categoria') === tipo) ? '' : 'none'; });
 }
 function descargarReporte(formato) {
-    let tipo = document.getElementById('filtroExportPersonal').value;
-    let url = `../PHP/exportar.php?formato=${formato}&tipo=${tipo}`;
+    let sel = document.getElementById('filtroExportPersonal');
+    if (!sel) return;
+    let tipo = sel.value;
+    let url = `../PHP/exportar.php?formato=${encodeURIComponent(formato)}&tipo=${encodeURIComponent(tipo)}`;
     if (formato === 'pdf' || formato === 'jpg') window.open(url, '_blank');
     else window.location.href = url;
 }

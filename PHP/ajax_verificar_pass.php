@@ -1,7 +1,6 @@
 <?php
 session_start();
 require_once 'connection.php';
-
 header('Content-Type: application/json');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -14,12 +13,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     try {
-        $stmt = $pdo->prepare("SELECT password_hash FROM usuarios_sistema WHERE id = ?");
+        $stmt = $pdo->prepare("SELECT password_hash FROM usuario WHERE id = ?");
         $stmt->execute([$user_id]);
         $hash_bd = $stmt->fetchColumn();
 
         if ($hash_bd && password_verify($password, $hash_bd)) {
-            registrarHistorial($pdo, 'Base de Datos', 'ACCESO_CRITICO', 'El usuario autorizó acceso a phpMyAdmin.');
+            registrarHistorial($pdo, 'Base de Datos', 'ACCESO_CRITICO', 'Autorizó acceso crítico con clave.', $user_id);
             echo json_encode(['success' => true]);
         } else {
             echo json_encode(['success' => false, 'error' => 'Contraseña incorrecta. Acceso denegado.']);

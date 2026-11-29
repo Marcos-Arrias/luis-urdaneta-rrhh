@@ -1,11 +1,44 @@
 <?php
-session_start();
 require_once 'connection.php';
 
-if (!isset($_SESSION['admin_id'])) { die("Acceso denegado."); }
+if (!isset($_SESSION['admin_id'])) {
+    http_response_code(401);
+    die("Sesión no iniciada.");
+}
 
-$formato = $_GET['formato'] ?? 'excel';
+$uid = (int)$_SESSION['admin_id'];
+if (!tienePermisoVista($pdo, $uid, '/PHP/exportar.php', 'EXPORTAR')) {
+    http_response_code(403);
+    die("Acceso denegado (HTTP 403): Tu rol no tiene permiso para exportar reportes.");
+}
+
+$formatosPermitidos = ['excel', 'pdf', 'word', 'jpg', 'csv', 'json'];
+$formato = strtolower(trim($_GET['formato'] ?? 'excel'));
+if (!in_array($formato, $formatosPermitidos, true)) {
+    http_response_code(400);
+    die("Formato de exportación inválido.");
+}
+
+// Verificar categorías de personal autorizadas por RBAC
+$tiposPermitidos = obtenerTiposPersonalPermitidos($pdo, $uid, 'LEER');
+if (empty($tiposPermitidos)) {
+    http_response_code(403);
+    die("Acceso denegado (HTTP 403): Tu rol no tiene permiso de lectura sobre ninguna categoría de personal.");
+}
+
 $tipo_filtro = $_GET['tipo'] ?? 'todos';
+$tiposAFiltrar = $tiposPermitidos;
+
+if ($tipo_filtro !== 'todos') {
+    $tipoInt = intval($tipo_filtro);
+    if (!in_array($tipoInt, $tiposPermitidos, true)) {
+        http_response_code(403);
+        die("Acceso denegado (HTTP 403): No tienes autorización para exportar esta categoría de personal.");
+    }
+    $tiposAFiltrar = [$tipoInt];
+}
+
+$phTipos = implode(',', array_fill(0, count($tiposAFiltrar), '?'));
 
 $sql = "
     SELECT p.cedula, p.nombres, p.apellidos, p.fecha_ingreso, p.estado_laboral, 
@@ -22,17 +55,12 @@ $sql = "
     LEFT JOIN personal_datos_adicionales pda ON p.id = pda.personal_id
     LEFT JOIN cat_cargos_nominales ccn ON pda.cargo_nominal_id = ccn.id
     LEFT JOIN cat_bancos cb ON pda.banco_id = cb.id
+    WHERE t.id IN ($phTipos)
+    ORDER BY t.id ASC, p.apellidos ASC
 ";
 
-$params = [];
-if ($tipo_filtro !== 'todos') {
-    $sql .= " WHERE t.id = ? ";
-    $params[] = intval($tipo_filtro);
-}
-$sql .= " ORDER BY t.id ASC, p.apellidos ASC";
-
 $stmt = $pdo->prepare($sql);
-$stmt->execute($params);
+$stmt->execute($tiposAFiltrar);
 $personal = $stmt->fetchAll();
 
 registrarHistorial($pdo, 'Exportación', 'EXPORTAR', "Generó reporte en formato: " . strtoupper($formato));
@@ -58,7 +86,7 @@ if ($formato === 'jpg') { ?>
         <div id="captura">
             <div class="header-box">
                 <h2 style="margin: 0;">U.E.N LUIS URDANETA</h2>
-                <h4 style="margin: 5px 0 0; font-weight: 400;">Directorio Oficial de Personal Activo</h4>
+                <h4 style="margin: 5px 0 0; font-weight: 400;">Directorio Oficial de Personal</h4>
                 <small>Fecha: <?= date('d/m/Y h:i A') ?></small>
             </div>
             <table>
@@ -91,8 +119,9 @@ if ($formato === 'jpg') { ?>
     <?php exit;
 }
 
-// 2. EXCEL (.XLS)
+// 2. EXCEL (.XLS) - PROTEGIDO CONTRA INYECCIÓN DE FÓRMULAS
 elseif ($formato === 'excel') {
+    header("X-Content-Type-Options: nosniff");
     header("Content-Type: application/vnd.ms-excel; charset=utf-8");
     header("Content-Disposition: attachment; filename=Nomina_Personal_" . date('Y-m-d') . ".xls");
     echo "\xEF\xBB\xBF";
@@ -106,24 +135,25 @@ elseif ($formato === 'excel') {
         </tr>
         <?php foreach ($personal as $p): ?>
         <tr>
-            <td><?= htmlspecialchars($p['cedula']) ?></td>
-            <td><?= htmlspecialchars($p['apellidos'] . ', ' . $p['nombres']) ?></td>
-            <td><?= htmlspecialchars($p['tipo']) ?></td>
-            <td><?= htmlspecialchars($p['cargo']) ?></td>
-            <td><?= htmlspecialchars($p['cargo_nominal'] ?? '-') ?></td>
-            <td><?= htmlspecialchars($p['codigo_cargo'] ?? '-') ?></td>
-            <td><?= htmlspecialchars($p['telefono'] ?? 'S/T') ?></td>
-            <td><?= htmlspecialchars($p['fecha_ingreso_mppe'] ?? 'S/R') ?></td>
-            <td><?= htmlspecialchars($p['fecha_ingreso']) ?></td>
-            <td><?= htmlspecialchars($p['estado_laboral']) ?></td>
+            <td><?= htmlspecialchars(sanitizarCeldaCSV($p['cedula'])) ?></td>
+            <td><?= htmlspecialchars(sanitizarCeldaCSV($p['apellidos'] . ', ' . $p['nombres'])) ?></td>
+            <td><?= htmlspecialchars(sanitizarCeldaCSV($p['tipo'])) ?></td>
+            <td><?= htmlspecialchars(sanitizarCeldaCSV($p['cargo'])) ?></td>
+            <td><?= htmlspecialchars(sanitizarCeldaCSV($p['cargo_nominal'] ?? '-')) ?></td>
+            <td><?= htmlspecialchars(sanitizarCeldaCSV($p['codigo_cargo'] ?? '-')) ?></td>
+            <td><?= htmlspecialchars(sanitizarCeldaCSV($p['telefono'] ?? 'S/T')) ?></td>
+            <td><?= htmlspecialchars(sanitizarCeldaCSV($p['fecha_ingreso_mppe'] ?? 'S/R')) ?></td>
+            <td><?= htmlspecialchars(sanitizarCeldaCSV($p['fecha_ingreso'])) ?></td>
+            <td><?= htmlspecialchars(sanitizarCeldaCSV($p['estado_laboral'])) ?></td>
         </tr>
         <?php endforeach; ?>
     </table>
     <?php exit;
 }
 
-// 3. CSV
+// 3. CSV - PROTEGIDO CONTRA INYECCIÓN DE FÓRMULAS
 elseif ($formato === 'csv') {
+    header("X-Content-Type-Options: nosniff");
     header("Content-Type: text/csv; charset=utf-8");
     header("Content-Disposition: attachment; filename=Directorio_" . date('Y-m-d') . ".csv");
     echo "\xEF\xBB\xBF";
@@ -131,9 +161,16 @@ elseif ($formato === 'csv') {
     fputcsv($salida, ['Cedula', 'Nombres', 'Apellidos', 'Tipo', 'Cargo', 'Telefono', 'Correo', 'Estado', 'Banco', 'Cuenta']);
     foreach ($personal as $p) {
         fputcsv($salida, [
-            $p['cedula'], $p['nombres'], $p['apellidos'], $p['tipo'], $p['cargo'],
-            $p['telefono'] ?? '', $p['correo_electronico'] ?? '', $p['estado_laboral'],
-            $p['banco_nomina'] ?? '', $p['cuenta_bancaria'] ?? ''
+            sanitizarCeldaCSV($p['cedula']),
+            sanitizarCeldaCSV($p['nombres']),
+            sanitizarCeldaCSV($p['apellidos']),
+            sanitizarCeldaCSV($p['tipo']),
+            sanitizarCeldaCSV($p['cargo']),
+            sanitizarCeldaCSV($p['telefono'] ?? ''),
+            sanitizarCeldaCSV($p['correo_electronico'] ?? ''),
+            sanitizarCeldaCSV($p['estado_laboral']),
+            sanitizarCeldaCSV($p['banco_nomina'] ?? ''),
+            sanitizarCeldaCSV($p['cuenta_bancaria'] ?? '')
         ]);
     }
     fclose($salida);
@@ -142,6 +179,7 @@ elseif ($formato === 'csv') {
 
 // 4. WORD (.DOC)
 elseif ($formato === 'word') {
+    header("X-Content-Type-Options: nosniff");
     header("Content-Type: application/vnd.ms-word; charset=utf-8");
     header("Content-Disposition: attachment; filename=Ficha_Personal_" . date('Y-m-d') . ".doc");
     echo "\xEF\xBB\xBF";
@@ -204,6 +242,7 @@ elseif ($formato === 'pdf') { ?>
 
 // 6. COPIA DE SEGURIDAD COMPLETA (.JSON)
 elseif ($formato === 'json') {
+    header("X-Content-Type-Options: nosniff");
     header('Content-Type: application/json; charset=utf-8');
     header("Content-Disposition: attachment; filename=Respaldo_Completo_RRHH_" . date('Y-m-d') . ".json");
     
@@ -231,16 +270,11 @@ elseif ($formato === 'json') {
         LEFT JOIN cat_cargos_nominales ccn ON pda.cargo_nominal_id = ccn.id
         LEFT JOIN cat_parroquias cp ON pda.parroquia_id = cp.id
         LEFT JOIN cat_municipios cm ON cp.municipio_id = cm.id
+        WHERE t.id IN ($phTipos)
     ";
     
-    $params = [];
-    if ($tipo_filtro !== 'todos') {
-        $queryCompleta .= " WHERE t.id = ? ";
-        $params[] = intval($tipo_filtro);
-    }
-    
     $stmtJson = $pdo->prepare($queryCompleta);
-    $stmtJson->execute($params);
+    $stmtJson->execute($tiposAFiltrar);
     echo json_encode($stmtJson->fetchAll(PDO::FETCH_ASSOC), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
     exit;
 }

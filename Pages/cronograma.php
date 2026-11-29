@@ -1,54 +1,110 @@
 <?php
 require_once '../PHP/connection.php';
 
+// 1. PROTECCIÓN RBAC DE LA VISTA (HTTP 403)
+exigirAccesoVista($pdo, '/Pages/cronograma.php', 'LEER');
+$uid = $_SESSION['admin_id'] ?? 0;
+
+$puedeCrear    = tienePermisoVista($pdo, $uid, '/Pages/cronograma.php', 'CREAR');
+$puedeEditar   = tienePermisoVista($pdo, $uid, '/Pages/cronograma.php', 'EDITAR');
+$puedeEliminar = tienePermisoVista($pdo, $uid, '/Pages/cronograma.php', 'ELIMINAR');
+
+// 2. PROCESAMIENTO POST CON VALIDACIÓN CSRF Y RBAC (HTTP 403)
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    exigirCSRF();
     $a = $_POST['accion'] ?? '';
+
     try {
         $pdo->beginTransaction();
-        
-        if ($a === 'crear') {
-            $pdo->prepare("INSERT INTO cronograma_eventos (fecha, hora_inicio, hora_fin, titulo, descripcion, usuario_id) VALUES (?, ?, ?, ?, ?, ?)")
-                ->execute([$_POST['fecha'], $_POST['hora_inicio'], $_POST['hora_fin'], $_POST['titulo'], $_POST['descripcion'], $_SESSION['admin_id'] ?? null]);
-            $evento_id = $pdo->lastInsertId();
-            
-            if (!empty($_POST['involucrados'])) {
-                $stmtPart = $pdo->prepare("INSERT INTO cronograma_participantes (evento_id, personal_id) VALUES (?, ?)");
-                foreach ($_POST['involucrados'] as $p_id) $stmtPart->execute([$evento_id, $p_id]);
-            }
-            registrarHistorial($pdo, 'Cronograma', 'CREAR', "Creó actividad: {$_POST['titulo']}.", $evento_id);
-            $pdo->commit();
-            header("Location: cronograma.php?fecha_filtro=" . $_POST['fecha'] . "&msg=creado"); exit;
-            
-        } elseif ($a === 'editar') {
-            $id = $_POST['id'];
-            $pdo->prepare("UPDATE cronograma_eventos SET fecha=?, hora_inicio=?, hora_fin=?, titulo=?, descripcion=? WHERE id=?")
-                ->execute([$_POST['fecha'], $_POST['hora_inicio'], $_POST['hora_fin'], $_POST['titulo'], $_POST['descripcion'], $id]);
 
-            $pdo->prepare("DELETE FROM cronograma_participantes WHERE evento_id=?")->execute([$id]);
-            if (!empty($_POST['involucrados'])) {
-                $stmtPart = $pdo->prepare("INSERT INTO cronograma_participantes (evento_id, personal_id) VALUES (?, ?)");
-                foreach ($_POST['involucrados'] as $p_id) $stmtPart->execute([$id, $p_id]);
+        if ($a === 'crear' || $a === 'editar') {
+            if ($a === 'crear' && !$puedeCrear) {
+                $pdo->rollBack(); http_response_code(403);
+                die("Acceso denegado (HTTP 403): Sin permiso para crear actividades en el cronograma.");
             }
-            registrarHistorial($pdo, 'Cronograma', 'ACTUALIZAR', "Actualizó actividad: {$_POST['titulo']}.", $id);
-            $pdo->commit();
-            header("Location: cronograma.php?fecha_filtro=" . $_POST['fecha'] . "&msg=editado"); exit;
+            if ($a === 'editar' && !$puedeEditar) {
+                $pdo->rollBack(); http_response_code(403);
+                die("Acceso denegado (HTTP 403): Sin permiso para editar actividades en el cronograma.");
+            }
 
+            $titulo      = trim($_POST['titulo'] ?? '');
+            $fecha       = trim($_POST['fecha'] ?? '');
+            $hora_inicio = trim($_POST['hora_inicio'] ?? '');
+            $hora_fin    = trim($_POST['hora_fin'] ?? '');
+            $descripcion = trim($_POST['descripcion'] ?? '');
+
+            if ($titulo === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $fecha) || $hora_inicio === '' || $hora_fin === '' || $hora_fin < $hora_inicio) {
+                $pdo->rollBack();
+                $fRed = preg_match('/^\d{4}-\d{2}-\d{2}$/', $fecha) ? $fecha : date('Y-m-d');
+                header("Location: cronograma.php?fecha_filtro=" . urlencode($fRed) . "&msg=error_datos");
+                exit;
+            }
+
+            $involucrados = array_unique(array_filter(array_map('intval', $_POST['involucrados'] ?? []), fn($v) => $v > 0));
+
+            if ($a === 'crear') {
+                $pdo->prepare("INSERT INTO cronograma_eventos (fecha, hora_inicio, hora_fin, titulo, descripcion, usuario_id) VALUES (?, ?, ?, ?, ?, ?)")
+                    ->execute([$fecha, $hora_inicio, $hora_fin, $titulo, $descripcion, $uid ?: null]);
+                $evento_id = (int)$pdo->lastInsertId();
+
+                if (!empty($involucrados)) {
+                    $stmtPart = $pdo->prepare("INSERT IGNORE INTO cronograma_participantes (evento_id, personal_id) VALUES (?, ?)");
+                    foreach ($involucrados as $p_id) $stmtPart->execute([$evento_id, $p_id]);
+                }
+                registrarHistorial($pdo, 'Cronograma', 'CREAR', "Creó actividad: $titulo.", $evento_id);
+                $pdo->commit();
+                header("Location: cronograma.php?fecha_filtro=" . urlencode($fecha) . "&msg=creado");
+                exit;
+            } else {
+                $id = intval($_POST['id'] ?? 0);
+                if ($id <= 0) {
+                    $pdo->rollBack();
+                    header("Location: cronograma.php?fecha_filtro=" . urlencode($fecha) . "&msg=error_datos");
+                    exit;
+                }
+                $pdo->prepare("UPDATE cronograma_eventos SET fecha=?, hora_inicio=?, hora_fin=?, titulo=?, descripcion=? WHERE id=?")
+                    ->execute([$fecha, $hora_inicio, $hora_fin, $titulo, $descripcion, $id]);
+
+                $pdo->prepare("DELETE FROM cronograma_participantes WHERE evento_id=?")->execute([$id]);
+                if (!empty($involucrados)) {
+                    $stmtPart = $pdo->prepare("INSERT IGNORE INTO cronograma_participantes (evento_id, personal_id) VALUES (?, ?)");
+                    foreach ($involucrados as $p_id) $stmtPart->execute([$id, $p_id]);
+                }
+                registrarHistorial($pdo, 'Cronograma', 'ACTUALIZAR', "Actualizó actividad: $titulo.", $id);
+                $pdo->commit();
+                header("Location: cronograma.php?fecha_filtro=" . urlencode($fecha) . "&msg=editado");
+                exit;
+            }
         } elseif ($a === 'eliminar') {
-            $pdo->prepare("DELETE FROM cronograma_eventos WHERE id=?")->execute([$_POST['id']]);
-            registrarHistorial($pdo, 'Cronograma', 'ELIMINAR', "Eliminó actividad.", $_POST['id']);
+            if (!$puedeEliminar) {
+                $pdo->rollBack(); http_response_code(403);
+                die("Acceso denegado (HTTP 403): Sin permiso para eliminar actividades del cronograma.");
+            }
+            $id = intval($_POST['id'] ?? 0);
+            $fechaRetorno = $_POST['fecha_filtro'] ?? ($_GET['fecha_filtro'] ?? date('Y-m-d'));
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fechaRetorno)) $fechaRetorno = date('Y-m-d');
+
+            if ($id > 0) {
+                $pdo->prepare("DELETE FROM cronograma_eventos WHERE id=?")->execute([$id]);
+                registrarHistorial($pdo, 'Cronograma', 'ELIMINAR', "Eliminó actividad #$id.", $id);
+            }
             $pdo->commit();
-            header("Location: cronograma.php?fecha_filtro=" . ($_GET['fecha_filtro'] ?? date('Y-m-d')) . "&msg=eliminado"); exit;
+            header("Location: cronograma.php?fecha_filtro=" . urlencode($fechaRetorno) . "&msg=eliminado");
+            exit;
         }
+        $pdo->rollBack();
     } catch (PDOException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
-        die("Error DB: " . $e->getMessage());
+        die("Error DB: " . htmlspecialchars($e->getMessage()));
     }
 }
 
 $fechaFiltro = $_GET['fecha_filtro'] ?? date('Y-m-d');
-$ayer = date('Y-m-d', strtotime($fechaFiltro . ' -1 day'));
+if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fechaFiltro)) $fechaFiltro = date('Y-m-d');
+
+$ayer   = date('Y-m-d', strtotime($fechaFiltro . ' -1 day'));
 $manana = date('Y-m-d', strtotime($fechaFiltro . ' +1 day'));
-$hoy = date('Y-m-d');
+$hoy    = date('Y-m-d');
 
 $actividades = $pdo->prepare("
     SELECT e.*, 
@@ -62,10 +118,12 @@ $actividades = $pdo->prepare("
 $actividades->execute([$fechaFiltro]);
 $datos = $actividades->fetchAll();
 
-$todo_personal = $pdo->query("SELECT id, CONCAT(apellidos, ', ', nombres) as nombre FROM personal WHERE estado_laboral = 'Activo' ORDER BY apellidos ASC")->fetchAll();
+$todo_personal = ($puedeCrear || $puedeEditar)
+    ? $pdo->query("SELECT id, CONCAT(apellidos, ', ', nombres) as nombre FROM personal WHERE estado_laboral = 'Activo' ORDER BY apellidos ASC")->fetchAll()
+    : [];
 
 $dia_inicio = date('Y-m-d', strtotime($fechaFiltro . ' -3 days'));
-$dia_fin = date('Y-m-d', strtotime($fechaFiltro . ' +3 days'));
+$dia_fin    = date('Y-m-d', strtotime($fechaFiltro . ' +3 days'));
 
 $stmtSemCron = $pdo->prepare("SELECT fecha, COUNT(*) as total_eventos FROM cronograma_eventos WHERE fecha BETWEEN ? AND ? GROUP BY fecha");
 $stmtSemCron->execute([$dia_inicio, $dia_fin]);
@@ -91,22 +149,40 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
         <h2 class="fw-bold mb-0"><i class="bi bi-calendar2-event me-2 text-primary"></i> Agenda Diaria</h2>
         <p class="text-muted small mb-0">Eventos y actividades programadas para la fecha.</p>
     </div>
+    <?php if ($puedeCrear): ?>
     <button class="btn btn-primary shadow-sm rounded-pill px-4 fw-bold" data-bs-toggle="modal" data-bs-target="#modalRegistro" onclick="limpiarModalCronograma()">
         <i class="bi bi-plus-lg me-1"></i> Nueva Actividad
     </button>
+    <?php endif; ?>
 </div>
+
+<?php if (isset($_GET['msg'])): ?>
+    <?php
+    $alertasCron = [
+        'creado'      => ['success', 'Actividad registrada correctamente en el cronograma.'],
+        'editado'     => ['info',    'Actividad actualizada correctamente.'],
+        'eliminado'   => ['danger',  'Actividad eliminada del cronograma.'],
+        'error_datos' => ['warning', 'Verifica que el título, la fecha y el rango horario (fin >= inicio) sean válidos.']
+    ];
+    if (isset($alertasCron[$_GET['msg']])): $ac = $alertasCron[$_GET['msg']]; ?>
+        <div class="alert alert-<?= $ac[0] ?> alert-dismissible fade show shadow-sm py-2">
+            <i class="bi bi-info-circle-fill me-2"></i> <?= $ac[1] ?>
+            <button type="button" class="btn-close pb-2" data-bs-dismiss="alert"></button>
+        </div>
+    <?php endif; ?>
+<?php endif; ?>
 
 <div class="card shadow-sm border-0 rounded-4 mb-4 bg-body-tertiary">
     <div class="card-body p-3">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
             <div class="btn-group shadow-sm">
-                <a href="?fecha_filtro=<?= $ayer ?>" class="btn btn-outline-secondary btn-sm px-3 fw-bold"><i class="bi bi-arrow-left me-1"></i> Anterior</a>
-                <a href="?fecha_filtro=<?= $hoy ?>" class="btn btn-outline-primary btn-sm px-3 fw-bold <?= ($fechaFiltro == $hoy) ? 'active' : '' ?>"><i class="bi bi-calendar-check me-1"></i> Hoy</a>
-                <a href="?fecha_filtro=<?= $manana ?>" class="btn btn-outline-secondary btn-sm px-3 fw-bold">Siguiente <i class="bi bi-arrow-right ms-1"></i></a>
+                <a href="?fecha_filtro=<?= urlencode($ayer) ?>" class="btn btn-outline-secondary btn-sm px-3 fw-bold"><i class="bi bi-arrow-left me-1"></i> Anterior</a>
+                <a href="?fecha_filtro=<?= urlencode($hoy) ?>" class="btn btn-outline-primary btn-sm px-3 fw-bold <?= ($fechaFiltro == $hoy) ? 'active' : '' ?>"><i class="bi bi-calendar-check me-1"></i> Hoy</a>
+                <a href="?fecha_filtro=<?= urlencode($manana) ?>" class="btn btn-outline-secondary btn-sm px-3 fw-bold">Siguiente <i class="bi bi-arrow-right ms-1"></i></a>
             </div>
             <form method="GET" class="d-flex align-items-center gap-2 m-0">
                 <span class="small fw-bold text-muted"><i class="bi bi-calendar3 me-1"></i>Ir a fecha:</span>
-                <input type="date" name="fecha_filtro" class="form-control form-control-sm shadow-sm" value="<?= $fechaFiltro ?>" onchange="this.form.submit()" style="width: 155px;">
+                <input type="date" name="fecha_filtro" class="form-control form-control-sm shadow-sm" value="<?= htmlspecialchars($fechaFiltro) ?>" onchange="this.form.submit()" style="width: 155px;">
             </form>
         </div>
 
@@ -121,7 +197,7 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
                 $nombreDia = $diasEsp[date('w', strtotime($diaActual))];
                 $fechaNum = date('d/m', strtotime($diaActual));
             ?>
-            <a href="?fecha_filtro=<?= $diaActual ?>" class="day-card text-decoration-none flex-fill p-2 border <?= $esSeleccionado ? 'border-primary border-2 bg-primary text-white shadow' : 'bg-body border-secondary-subtle text-body' ?>">
+            <a href="?fecha_filtro=<?= urlencode($diaActual) ?>" class="day-card text-decoration-none flex-fill p-2 border <?= $esSeleccionado ? 'border-primary border-2 bg-primary text-white shadow' : 'bg-body border-secondary-subtle text-body' ?>">
                 <span class="small fw-bold <?= $esSeleccionado ? 'text-white' : ($esHoy ? 'text-primary' : 'text-muted') ?>"><?= $nombreDia ?> <?= $esHoy ? '★' : '' ?></span>
                 <h6 class="mb-2 fw-black <?= $esSeleccionado ? 'text-white' : '' ?>"><?= $fechaNum ?></h6>
                 <div class="d-flex justify-content-center align-items-center" style="min-height: 14px;">
@@ -148,14 +224,22 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
             <div class="agenda-card">
                 <div class="d-flex justify-content-between align-items-start">
                     <h4 class="fw-bold mb-2 text-body"><?= htmlspecialchars($d['titulo']) ?></h4>
+                    <?php if ($puedeEditar || $puedeEliminar): ?>
                     <div class="d-flex align-items-center">
+                        <?php if ($puedeEditar): ?>
                         <button type="button" class="btn btn-sm text-warning border-0 p-0 fs-5 me-2" onclick='cargarEdicionCronograma(<?= htmlspecialchars(json_encode($d), ENT_QUOTES, 'UTF-8') ?>)' title="Editar actividad"><i class="bi bi-pencil-fill"></i></button>
+                        <?php endif; ?>
+                        <?php if ($puedeEliminar): ?>
                         <form action="" method="POST" onsubmit="return confirm('¿Borrar actividad?');">
+                            <?= campoCSRF() ?>
                             <input type="hidden" name="accion" value="eliminar">
-                            <input type="hidden" name="id" value="<?= $d['id'] ?>">
+                            <input type="hidden" name="id" value="<?= (int)$d['id'] ?>">
+                            <input type="hidden" name="fecha_filtro" value="<?= htmlspecialchars($fechaFiltro) ?>">
                             <button class="btn btn-sm text-danger border-0 p-0 fs-5" title="Eliminar"><i class="bi bi-x-circle-fill"></i></button>
                         </form>
+                        <?php endif; ?>
                     </div>
+                    <?php endif; ?>
                 </div>
                 <p class="text-muted mb-3"><?= htmlspecialchars($d['descripcion']) ?: 'Sin descripción detallada.' ?></p>
                 <div class="d-flex flex-wrap gap-2 align-items-center">
@@ -178,41 +262,49 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
     <?php endif; ?>
 </div>
 
+<?php if ($puedeCrear || $puedeEditar): ?>
 <div class="modal fade" id="modalRegistro" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
     <div class="modal-header bg-primary text-white">
         <h5 class="modal-title" id="cronModalTitulo">Agregar Actividad</h5>
         <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
     </div>
     <form action="" method="POST"><div class="modal-body">
+        <?= campoCSRF() ?>
         <input type="hidden" name="accion" id="cron_accion" value="crear">
         <input type="hidden" name="id" id="cron_id">
-        <div class="mb-3"><label class="form-label small fw-bold">Título</label><input type="text" name="titulo" id="cron_titulo" class="form-control" required></div>
+        <div class="mb-3"><label class="form-label small fw-bold">Título</label><input type="text" name="titulo" id="cron_titulo" class="form-control" maxlength="150" required></div>
         <div class="row mb-3"><div class="col-md-6"><label class="form-label small fw-bold">Inicio</label><input type="time" name="hora_inicio" id="cron_inicio" class="form-control" required></div><div class="col-md-6"><label class="form-label small fw-bold">Fin</label><input type="time" name="hora_fin" id="cron_fin" class="form-control" required></div></div>
-        <div class="mb-3"><label class="form-label small fw-bold">Fecha</label><input type="date" name="fecha" id="cron_fecha" class="form-control" value="<?= $fechaFiltro ?>" required></div>
+        <div class="mb-3"><label class="form-label small fw-bold">Fecha</label><input type="date" name="fecha" id="cron_fecha" class="form-control" value="<?= htmlspecialchars($fechaFiltro) ?>" required></div>
         <div class="mb-3">
             <label class="form-label small fw-bold">Vincular Personal</label>
             <select name="involucrados[]" id="cron_involucrados" class="form-select" multiple size="4">
-                <?php foreach ($todo_personal as $p): ?><option value="<?= $p['id'] ?>"><?= htmlspecialchars($p['nombre']) ?></option><?php endforeach; ?>
+                <?php foreach ($todo_personal as $p): ?><option value="<?= (int)$p['id'] ?>"><?= htmlspecialchars($p['nombre']) ?></option><?php endforeach; ?>
             </select>
             <small class="text-muted d-block mt-1">Mantenga presionada la tecla Ctrl para seleccionar varios.</small>
         </div>
         <div class="mb-3"><label class="form-label small fw-bold">Notas</label><textarea name="descripcion" id="cron_descripcion" class="form-control" rows="2"></textarea></div>
     </div><div class="modal-footer"><button type="submit" class="btn btn-primary w-100 fw-bold">Guardar Actividad</button></div></form>
 </div></div></div>
+<?php endif; ?>
 
 <script>
+const PUEDE_CREAR_CRON = <?= $puedeCrear ? 'true' : 'false' ?>;
+const PUEDE_EDITAR_CRON = <?= $puedeEditar ? 'true' : 'false' ?>;
+
 function limpiarModalCronograma() {
+    if (!PUEDE_CREAR_CRON || !document.getElementById('cron_accion')) return;
     document.getElementById('cronModalTitulo').innerText = 'Agregar Actividad';
     document.getElementById('cron_accion').value = 'crear';
     document.getElementById('cron_id').value = '';
     document.getElementById('cron_titulo').value = '';
     document.getElementById('cron_inicio').value = '';
     document.getElementById('cron_fin').value = '';
-    document.getElementById('cron_fecha').value = '<?= $fechaFiltro ?>';
+    document.getElementById('cron_fecha').value = '<?= htmlspecialchars($fechaFiltro) ?>';
     document.getElementById('cron_descripcion').value = '';
     Array.from(document.getElementById('cron_involucrados').options).forEach(opt => opt.selected = false);
 }
 function cargarEdicionCronograma(d) {
+    if (!PUEDE_EDITAR_CRON || !document.getElementById('cron_accion')) return;
     document.getElementById('cronModalTitulo').innerText = 'Editar Actividad';
     document.getElementById('cron_accion').value = 'editar';
     document.getElementById('cron_id').value = d.id;

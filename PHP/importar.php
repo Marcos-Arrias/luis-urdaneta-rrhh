@@ -1,69 +1,111 @@
 <?php
-session_start();
 require_once 'connection.php';
 
-if (!isset($_SESSION['admin_id'])) { die("Acceso no autorizado."); }
+if (!isset($_SESSION['admin_id'])) {
+    http_response_code(401);
+    die("Sesión no iniciada.");
+}
+
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    http_response_code(405);
+    die("Método no permitido.");
+}
+
+exigirOrigenLocal();
+if (isset($_POST['csrf_token'])) {
+    exigirCSRF();
+}
+
+if (!tienePermisoVista($pdo, $_SESSION['admin_id'], '/PHP/importar.php', 'CREAR')) {
+    http_response_code(403);
+    die("Acceso denegado (HTTP 403): Tu rol no tiene permiso para importar datos ni restaurar copias.");
+}
 
 $tipo = $_POST['tipo_importacion'] ?? '';
 
-// 1. CARGA MASIVA CSV DE PERSONAL (100% CONSULTAS PREPARADAS)
-if ($tipo === 'csv_personal' && isset($_FILES['archivo_csv'])) {
-    $archivo = $_FILES['archivo_csv']['tmp_name'];
+// 1. CARGA MASIVA CSV DE PERSONAL (CONSULTAS PREPARADAS + ACID + VALIDACIÓN)
+if ($tipo === 'csv_personal' && isset($_FILES['archivo_csv']) && is_uploaded_file($_FILES['archivo_csv']['tmp_name'])) {
+    $fileCsv = $_FILES['archivo_csv'];
+    $extCsv = strtolower(pathinfo($fileCsv['name'] ?? '', PATHINFO_EXTENSION));
+    if ($extCsv !== 'csv' || (int)$fileCsv['size'] <= 0 || (int)$fileCsv['size'] > 10485760) {
+        header("Location: ../Pages/configuracion.php?msg=import_err#importar");
+        exit;
+    }
+
+    $archivo = $fileCsv['tmp_name'];
     if (($gestor = fopen($archivo, "r")) !== FALSE) {
         $pdo->beginTransaction();
         $fila = 0;
+        $importados = 0;
         try {
+            $cargosValidos = array_flip($pdo->query("SELECT id FROM cat_cargos_areas")->fetchAll(PDO::FETCH_COLUMN));
+            $cargoDefault = (int)($pdo->query("SELECT id FROM cat_cargos_areas ORDER BY id ASC LIMIT 1")->fetchColumn() ?: 1);
+
             $stmtInsert = $pdo->prepare("INSERT INTO personal (cedula, nombres, apellidos, fecha_ingreso, estado_laboral) VALUES (?, ?, ?, ?, 'Activo') ON DUPLICATE KEY UPDATE nombres=VALUES(nombres), apellidos=VALUES(apellidos)");
             $stmtBuscarId = $pdo->prepare("SELECT id FROM personal WHERE cedula = ? LIMIT 1");
-            $stmtCargo = $pdo->prepare("INSERT INTO personal_cargos (personal_id, cargo_area_id, fecha_asignacion) VALUES (?, ?, ?)");
+            $stmtCerrarCargos = $pdo->prepare("UPDATE personal_cargos SET estado_cargo = 'Finalizado' WHERE personal_id = ? AND estado_cargo = 'Vigente'");
+            $stmtCargo = $pdo->prepare("INSERT INTO personal_cargos (personal_id, cargo_area_id, fecha_asignacion, estado_cargo) VALUES (?, ?, ?, 'Vigente')");
 
-            while (($datos = fgetcsv($gestor, 1000, ",")) !== FALSE) {
+            while (($datos = fgetcsv($gestor, 2000, ",")) !== FALSE) {
                 $fila++;
                 if ($fila === 1) continue;
-                
-                $cedula = trim($datos[0] ?? '');
-                $nombres = trim($datos[1] ?? '');
-                $apellidos = trim($datos[2] ?? '');
-                $cargo_id = intval($datos[3] ?? 1);
-                $fecha_ing = !empty($datos[4]) ? trim($datos[4]) : date('Y-m-d');
 
-                if (!empty($cedula) && !empty($nombres)) {
+                $cedula    = substr(trim($datos[0] ?? ''), 0, 20);
+                $nombres   = substr(trim($datos[1] ?? ''), 0, 80);
+                $apellidos = substr(trim($datos[2] ?? ''), 0, 80);
+                $cargo_id  = intval($datos[3] ?? $cargoDefault);
+                $fecha_ing = trim($datos[4] ?? '');
+
+                if (!isset($cargosValidos[$cargo_id])) $cargo_id = $cargoDefault;
+                if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fecha_ing)) $fecha_ing = date('Y-m-d');
+
+                if ($cedula !== '' && $nombres !== '' && $apellidos !== '') {
                     $stmtInsert->execute([$cedula, $nombres, $apellidos, $fecha_ing]);
-                    $pid = $pdo->lastInsertId();
-                    if (!$pid) {
+                    $pid = (int)$pdo->lastInsertId();
+                    if ($pid <= 0) {
                         $stmtBuscarId->execute([$cedula]);
-                        $pid = $stmtBuscarId->fetchColumn();
+                        $pid = (int)$stmtBuscarId->fetchColumn();
                     }
-                    if ($pid) {
+                    if ($pid > 0) {
+                        $stmtCerrarCargos->execute([$pid]);
                         $stmtCargo->execute([$pid, $cargo_id, $fecha_ing]);
+                        $importados++;
                     }
                 }
             }
+            registrarHistorial($pdo, 'Importación', 'CREAR', "Importó $importados registros desde archivo CSV.");
             $pdo->commit();
             fclose($gestor);
-            registrarHistorial($pdo, 'Importación', 'CREAR', "Importó $fila registros desde archivo CSV.");
-            header("Location: ../Pages/configuracion.php?msg=import_csv_ok#importar"); exit;
+            header("Location: ../Pages/configuracion.php?msg=import_csv_ok#importar");
+            exit;
         } catch (Exception $e) {
-            $pdo->rollBack();
-            header("Location: ../Pages/configuracion.php?msg=import_err#importar"); exit;
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            if (is_resource($gestor)) fclose($gestor);
+            header("Location: ../Pages/configuracion.php?msg=import_err#importar");
+            exit;
         }
     }
 }
 
-// 2. CARGA DE DOCUMENTO -> REPOSITORIO UNIFICADO
+// 2. CARGA DE DOCUMENTO -> REPOSITORIO UNIFICADO (VALIDACIÓN ESTRICTA DE EXTENSIÓN + MIME REAL)
 elseif ($tipo === 'documento_personal' && isset($_FILES['archivo_adjunto'])) {
     $personal_id = intval($_POST['personal_id'] ?? 0);
-    $tipo_clave = $_POST['tipo_documento'] ?? 'OTR';
-    
+    $tipo_clave  = strtoupper(trim($_POST['tipo_documento'] ?? 'OTR'));
+
     $stmtC = $pdo->prepare("SELECT cedula FROM personal WHERE id = ?");
     $stmtC->execute([$personal_id]);
     $cedula = $stmtC->fetchColumn();
 
-    if ($cedula && !empty($_FILES['archivo_adjunto']['tmp_name'])) {
+    $val = validarArchivoSubido($_FILES['archivo_adjunto']);
+    if ($cedula && $val['ok']) {
         $directorio = '../documentos/';
-        if (!file_exists($directorio)) mkdir($directorio, 0777, true);
+        asegurarDirectorioDocumentos($directorio);
 
-        $ext = strtolower(pathinfo($_FILES['archivo_adjunto']['name'], PATHINFO_EXTENSION));
+        $ext    = $val['ext'];
+        $tamano = $val['tamano'];
+        $mime   = $val['mime'];
+        $hash   = hash_file('sha256', $_FILES['archivo_adjunto']['tmp_name']);
+
         $stmtT = $pdo->prepare("SELECT id FROM cat_tipos_documentos WHERE clave = ?");
         $stmtT->execute([$tipo_clave]);
         $tipoDocId = $stmtT->fetchColumn() ?: 7;
@@ -72,99 +114,138 @@ elseif ($tipo === 'documento_personal' && isset($_FILES['archivo_adjunto'])) {
         $stmtS->execute([$personal_id, $tipoDocId]);
         $secuencia = intval($stmtS->fetchColumn()) + 1;
 
-        $cedula_limpia = preg_replace('/[^0-9]/', '', $cedula);
+        $cedula_limpia = preg_replace('/[^0-9]/', '', $cedula) ?: '0';
         $nombre_codigo = sprintf("V%s_%d_%s_%02d.%s", $cedula_limpia, $personal_id, $tipo_clave, $secuencia, $ext);
-        $rutaFinal = $directorio . $nombre_codigo;
+        $chkCod = $pdo->prepare("SELECT COUNT(*) FROM documentos WHERE codigo_archivo = ?");
+        $chkCod->execute([$nombre_codigo]);
+        if ($chkCod->fetchColumn() > 0) {
+            $nombre_codigo = sprintf("V%s_%d_%s_%02d_%s.%s", $cedula_limpia, $personal_id, $tipo_clave, $secuencia, bin2hex(random_bytes(2)), $ext);
+        }
 
-        $tamano = $_FILES['archivo_adjunto']['size'];
-        $mime = $_FILES['archivo_adjunto']['type'] ?: mime_content_type($_FILES['archivo_adjunto']['tmp_name']);
-        $hash = hash_file('sha256', $_FILES['archivo_adjunto']['tmp_name']);
+        $rutaFinal = $directorio . $nombre_codigo;
+        $nombreOrig = basename($_FILES['archivo_adjunto']['name']);
 
         if (move_uploaded_file($_FILES['archivo_adjunto']['tmp_name'], $rutaFinal)) {
             $pdo->beginTransaction();
             try {
                 $pdo->prepare("INSERT INTO documentos (tipo_documento_id, codigo_archivo, nombre_original, ruta_archivo, mime_type, tamano_bytes, hash_verificacion) VALUES (?, ?, ?, ?, ?, ?, ?)")
-                    ->execute([$tipoDocId, $nombre_codigo, $_FILES['archivo_adjunto']['name'], $rutaFinal, $mime, $tamano, $hash]);
+                    ->execute([$tipoDocId, $nombre_codigo, $nombreOrig, $rutaFinal, $mime, $tamano, $hash]);
                 $docId = $pdo->lastInsertId();
                 $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, tabla_destino, registro_id, notas) VALUES (?, 'personal', ?, 'Subido desde módulo de importación')")
                     ->execute([$docId, $personal_id]);
-                registrarHistorial($pdo, 'Documentos', 'CREAR', "Adjuntó $nombre_codigo al expediente.", $docId);
+                registrarHistorial($pdo, 'Documentos', 'CREAR', "Adjuntó $nombre_codigo al expediente #$personal_id.", $docId);
                 $pdo->commit();
-                header("Location: ../Pages/configuracion.php?msg=import_doc_ok#importar"); exit;
+                header("Location: ../Pages/configuracion.php?msg=import_doc_ok#importar");
+                exit;
             } catch (Exception $e) {
-                $pdo->rollBack();
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                if (file_exists($rutaFinal)) @unlink($rutaFinal);
             }
         }
     }
-    header("Location: ../Pages/configuracion.php?msg=import_err#importar"); exit;
+    header("Location: ../Pages/configuracion.php?msg=import_err#importar");
+    exit;
 }
 
-// 3. RESTAURAR RESPALDO JSON CON TABLAS 3FN
-elseif ($tipo === 'json_restore' && isset($_FILES['archivo_json'])) {
-    $contenido = file_get_contents($_FILES['archivo_json']['tmp_name']);
+// 3. RESTAURAR COPIA DE SEGURIDAD (.JSON) CON VALIDACIÓN DE ESQUEMA Y ENUMS
+elseif ($tipo === 'json_restore' && isset($_FILES['archivo_json']) && is_uploaded_file($_FILES['archivo_json']['tmp_name'])) {
+    $fileJson = $_FILES['archivo_json'];
+    $extJson = strtolower(pathinfo($fileJson['name'] ?? '', PATHINFO_EXTENSION));
+    if ($extJson !== 'json' || (int)$fileJson['size'] <= 0 || (int)$fileJson['size'] > 20971520) {
+        header("Location: ../Pages/configuracion.php?msg=import_err#importar");
+        exit;
+    }
+
+    $contenido = file_get_contents($fileJson['tmp_name']);
     $data = json_decode($contenido, true);
 
-    if (is_array($data)) {
+    if (json_last_error() === JSON_ERROR_NONE && is_array($data)) {
         $pdo->beginTransaction();
         try {
+            $cargosValidos = array_flip($pdo->query("SELECT id FROM cat_cargos_areas")->fetchAll(PDO::FETCH_COLUMN));
+            $estadosLabValidos = ['Activo','Permiso','Reposo','Inactivo','Jubilado'];
+            $estadosCivValidos = ['Soltero/a','Casado/a','Divorciado/a','Viudo/a','Concubinato'];
+            $turnosValidos     = ['Mañana','Tarde','Completo','Integral','Nocturno'];
+
             $stmtP = $pdo->prepare("INSERT INTO personal (cedula, nombres, apellidos, fecha_nacimiento, fecha_ingreso, estado_laboral) 
                 VALUES (?, ?, ?, ?, ?, ?) 
                 ON DUPLICATE KEY UPDATE nombres=VALUES(nombres), apellidos=VALUES(apellidos), fecha_nacimiento=VALUES(fecha_nacimiento), estado_laboral=VALUES(estado_laboral)");
             $stmtQ = $pdo->prepare("SELECT id FROM personal WHERE cedula = ?");
+            $restaurados = 0;
 
             foreach ($data as $d) {
-                if (!empty($d['cedula']) && !empty($d['nombres'])) {
-                    $stmtP->execute([$d['cedula'], $d['nombres'], $d['apellidos'], $d['fecha_nacimiento'] ?? null, $d['fecha_ingreso'], $d['estado_laboral'] ?? 'Activo']);
-                    $pid = $pdo->lastInsertId();
-                    if (!$pid) { $stmtQ->execute([$d['cedula']]); $pid = $stmtQ->fetchColumn(); }
+                if (!is_array($d)) continue;
+                $ced = substr(trim($d['cedula'] ?? ''), 0, 20);
+                $nom = substr(trim($d['nombres'] ?? ''), 0, 80);
+                $ape = substr(trim($d['apellidos'] ?? ''), 0, 80);
+                if ($ced === '' || $nom === '' || $ape === '') continue;
 
-                    if (!empty($d['cargo_area_id'])) {
-                        $pdo->prepare("UPDATE personal_cargos SET estado_cargo='Finalizado' WHERE personal_id=? AND estado_cargo='Vigente'")->execute([$pid]);
-                        $pdo->prepare("INSERT INTO personal_cargos (personal_id, cargo_area_id, fecha_asignacion, estado_cargo) VALUES (?, ?, ?, 'Vigente')")
-                            ->execute([$pid, $d['cargo_area_id'], $d['fecha_ingreso']]);
-                    }
+                $fIng = (!empty($d['fecha_ingreso']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $d['fecha_ingreso'])) ? $d['fecha_ingreso'] : date('Y-m-d');
+                $fNac = (!empty($d['fecha_nacimiento']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $d['fecha_nacimiento'])) ? $d['fecha_nacimiento'] : null;
+                $estLab = in_array($d['estado_laboral'] ?? '', $estadosLabValidos, true) ? $d['estado_laboral'] : 'Activo';
+                $estCiv = in_array($d['estado_civil'] ?? '', $estadosCivValidos, true) ? $d['estado_civil'] : 'Soltero/a';
+                $turno  = in_array($d['turno'] ?? '', $turnosValidos, true) ? $d['turno'] : 'Mañana';
+                $fMppe  = (!empty($d['fecha_ingreso_mppe']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $d['fecha_ingreso_mppe'])) ? $d['fecha_ingreso_mppe'] : null;
 
-                    $pdo->prepare("DELETE FROM personal_contactos WHERE personal_id=?")->execute([$pid]);
-                    if (!empty($d['telefono'])) $pdo->prepare("INSERT INTO personal_contactos (personal_id, tipo_contacto, valor) VALUES (?, 'Teléfono Personal', ?)")->execute([$pid, $d['telefono']]);
-                    if (!empty($d['correo_electronico'])) $pdo->prepare("INSERT INTO personal_contactos (personal_id, tipo_contacto, valor) VALUES (?, 'Email', ?)")->execute([$pid, $d['correo_electronico']]);
-                    if (!empty($d['direccion_habitacion'])) $pdo->prepare("INSERT INTO personal_contactos (personal_id, tipo_contacto, valor) VALUES (?, 'Dirección Habitación', ?)")->execute([$pid, $d['direccion_habitacion']]);
-
-                    $banco_id         = resolverBancoId($pdo, $d['banco_nomina'] ?? '', $d['cuenta_bancaria'] ?? '');
-                    $dependencia_id   = resolverDependenciaId($pdo, $d['dependencia'] ?? '', $d['codigo_dependencia'] ?? '');
-                    $cargo_nominal_id = resolverCargoNominalId($pdo, $d['cargo_nominal'] ?? '', $d['codigo_cargo'] ?? '');
-                    $parroquia_id     = resolverParroquiaId($pdo, $d['municipio'] ?? '', $d['parroquia'] ?? '');
-
-                    $pdo->prepare("INSERT INTO personal_datos_adicionales (
-                        personal_id, estado_civil, cantidad_hijos, etnia, fecha_ingreso_mppe, dependencia_id,
-                        turno, nivel_academico, banco_id, cuenta_bancaria, cargo_nominal_id,
-                        horas_laborales, parroquia_id, centro_votacion, tipo_sangre, talla_camisa, talla_pantalon, talla_calzado
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON DUPLICATE KEY UPDATE
-                        estado_civil=VALUES(estado_civil), cantidad_hijos=VALUES(cantidad_hijos), etnia=VALUES(etnia),
-                        fecha_ingreso_mppe=VALUES(fecha_ingreso_mppe), dependencia_id=VALUES(dependencia_id), turno=VALUES(turno),
-                        nivel_academico=VALUES(nivel_academico), banco_id=VALUES(banco_id), cuenta_bancaria=VALUES(cuenta_bancaria),
-                        cargo_nominal_id=VALUES(cargo_nominal_id), horas_laborales=VALUES(horas_laborales), parroquia_id=VALUES(parroquia_id),
-                        centro_votacion=VALUES(centro_votacion), tipo_sangre=VALUES(tipo_sangre), talla_camisa=VALUES(talla_camisa),
-                        talla_pantalon=VALUES(talla_pantalon), talla_calzado=VALUES(talla_calzado)")
-                    ->execute([
-                        $pid, $d['estado_civil'] ?? 'Soltero/a', intval($d['cantidad_hijos'] ?? 0), $d['etnia'] ?? null,
-                        $d['fecha_ingreso_mppe'] ?? null, $dependencia_id, $d['turno'] ?? 'Mañana', $d['nivel_academico'] ?? null,
-                        $banco_id, $d['cuenta_bancaria'] ?? null, $cargo_nominal_id, intval($d['horas_laborales'] ?? 0),
-                        $parroquia_id, $d['centro_votacion'] ?? null, $d['tipo_sangre'] ?? null,
-                        $d['talla_camisa'] ?? null, $d['talla_pantalon'] ?? null, $d['talla_calzado'] ?? null
-                    ]);
-
-                    sincronizarPatologiasPersonal($pdo, $pid, $d['patologias'] ?? '', $d['alergias_medicas'] ?? '', $d['condiciones_especiales'] ?? '', $d['medicamentos_permanentes'] ?? '');
+                $stmtP->execute([$ced, $nom, $ape, $fNac, $fIng, $estLab]);
+                $pid = (int)$pdo->lastInsertId();
+                if ($pid <= 0) {
+                    $stmtQ->execute([$ced]);
+                    $pid = (int)$stmtQ->fetchColumn();
                 }
+
+                $cargoAreaId = intval($d['cargo_area_id'] ?? 0);
+                if ($cargoAreaId > 0 && isset($cargosValidos[$cargoAreaId])) {
+                    $pdo->prepare("UPDATE personal_cargos SET estado_cargo='Finalizado' WHERE personal_id=? AND estado_cargo='Vigente'")->execute([$pid]);
+                    $pdo->prepare("INSERT INTO personal_cargos (personal_id, cargo_area_id, fecha_asignacion, estado_cargo) VALUES (?, ?, ?, 'Vigente')")
+                        ->execute([$pid, $cargoAreaId, $fIng]);
+                }
+
+                $pdo->prepare("DELETE FROM personal_contactos WHERE personal_id=?")->execute([$pid]);
+                if (!empty($d['telefono'])) $pdo->prepare("INSERT INTO personal_contactos (personal_id, tipo_contacto, valor) VALUES (?, 'Teléfono Personal', ?)")->execute([$pid, substr(trim($d['telefono']), 0, 255)]);
+                if (!empty($d['correo_electronico'])) $pdo->prepare("INSERT INTO personal_contactos (personal_id, tipo_contacto, valor) VALUES (?, 'Email', ?)")->execute([$pid, substr(trim($d['correo_electronico']), 0, 255)]);
+                if (!empty($d['direccion_habitacion'])) $pdo->prepare("INSERT INTO personal_contactos (personal_id, tipo_contacto, valor) VALUES (?, 'Dirección Habitación', ?)")->execute([$pid, substr(trim($d['direccion_habitacion']), 0, 255)]);
+
+                $banco_id         = resolverBancoId($pdo, $d['banco_nomina'] ?? '', $d['cuenta_bancaria'] ?? '');
+                $dependencia_id   = resolverDependenciaId($pdo, $d['dependencia'] ?? '', $d['codigo_dependencia'] ?? '');
+                $cargo_nominal_id = resolverCargoNominalId($pdo, $d['cargo_nominal'] ?? '', $d['codigo_cargo'] ?? '');
+                $parroquia_id     = resolverParroquiaId($pdo, $d['municipio'] ?? '', $d['parroquia'] ?? '');
+
+                $pdo->prepare("INSERT INTO personal_datos_adicionales (
+                    personal_id, estado_civil, cantidad_hijos, etnia, fecha_ingreso_mppe, dependencia_id,
+                    turno, nivel_academico, banco_id, cuenta_bancaria, cargo_nominal_id,
+                    horas_laborales, parroquia_id, centro_votacion, tipo_sangre, talla_camisa, talla_pantalon, talla_calzado
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON DUPLICATE KEY UPDATE
+                    estado_civil=VALUES(estado_civil), cantidad_hijos=VALUES(cantidad_hijos), etnia=VALUES(etnia),
+                    fecha_ingreso_mppe=VALUES(fecha_ingreso_mppe), dependencia_id=VALUES(dependencia_id), turno=VALUES(turno),
+                    nivel_academico=VALUES(nivel_academico), banco_id=VALUES(banco_id), cuenta_bancaria=VALUES(cuenta_bancaria),
+                    cargo_nominal_id=VALUES(cargo_nominal_id), horas_laborales=VALUES(horas_laborales), parroquia_id=VALUES(parroquia_id),
+                    centro_votacion=VALUES(centro_votacion), tipo_sangre=VALUES(tipo_sangre), talla_camisa=VALUES(talla_camisa),
+                    talla_pantalon=VALUES(talla_pantalon), talla_calzado=VALUES(talla_calzado)")
+                ->execute([
+                    $pid, $estCiv, intval($d['cantidad_hijos'] ?? 0), $d['etnia'] ?? null,
+                    $fMppe, $dependencia_id, $turno, $d['nivel_academico'] ?? null,
+                    $banco_id, $d['cuenta_bancaria'] ?? null, $cargo_nominal_id, intval($d['horas_laborales'] ?? 0),
+                    $parroquia_id, $d['centro_votacion'] ?? null, $d['tipo_sangre'] ?? null,
+                    $d['talla_camisa'] ?? null, $d['talla_pantalon'] ?? null, $d['talla_calzado'] ?? null
+                ]);
+
+                sincronizarPatologiasPersonal($pdo, $pid, $d['patologias'] ?? '', $d['alergias_medicas'] ?? '', $d['condiciones_especiales'] ?? '', $d['medicamentos_permanentes'] ?? '');
+                $restaurados++;
             }
+            registrarHistorial($pdo, 'Importación', 'ACTUALIZAR', "Restauró $restaurados registros desde copia de seguridad JSON.");
             $pdo->commit();
-            registrarHistorial($pdo, 'Importación', 'ACTUALIZAR', "Restauró exitosamente la base de datos desde copia de seguridad.");
-            header("Location: ../Pages/configuracion.php?msg=import_json_ok#importar"); exit;
+            header("Location: ../Pages/configuracion.php?msg=import_json_ok#importar");
+            exit;
         } catch (Exception $e) {
-            $pdo->rollBack();
-            header("Location: ../Pages/configuracion.php?msg=import_err#importar"); exit;
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            header("Location: ../Pages/configuracion.php?msg=import_err#importar");
+            exit;
         }
     }
 }
-header("Location: ../Pages/configuracion.php#importar");
+
+header("Location: ../Pages/configuracion.php?msg=import_err#importar");
 exit;
+?>

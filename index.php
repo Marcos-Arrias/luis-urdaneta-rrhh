@@ -1,9 +1,32 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) {
+    $esHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off');
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path'     => '/',
+        'secure'   => $esHttps,
+        'httponly' => true,
+        'samesite' => 'Lax'
+    ]);
+    session_start();
+}
 if (isset($_SESSION['admin_id'])) {
     header("Location: Pages/dashboard.php");
     exit;
 }
+
+$erroresLogin = [
+    'cuenta_bloqueada'   => 'Tu cuenta fue bloqueada o desactivada por un administrador.',
+    'sesion_revocada'    => 'Tu sesión fue cerrada o revocada. Inicia sesión nuevamente.',
+    'sesion_expirada'    => 'Tu sesión expiró por inactividad. Vuelve a ingresar.',
+    'sesion_dispositivo' => 'Se detectó un cambio de navegador o dispositivo. Vuelve a ingresar por seguridad.',
+    'sesion_invalida'    => 'Sesión inválida. Inicia sesión nuevamente.',
+    'error_sesion'       => 'No se pudo validar tu sesión actual. Inicia sesión nuevamente.'
+];
+$codigoError = $_GET['error'] ?? null;
+$mensajeError = $codigoError !== null
+    ? ($erroresLogin[$codigoError] ?? 'Credenciales inválidas o cuenta bloqueada.')
+    : null;
 ?>
 <!DOCTYPE html>
 <html lang="es">
@@ -83,9 +106,9 @@ if (isset($_SESSION['admin_id'])) {
                         <h3 class="text-center mb-1 fw-bold">Portal RRHH</h3>
                         <p class="text-center text-muted small mb-4">U.E.N Luis Urdaneta</p>
 
-                        <?php if (isset($_GET['error'])): ?>
+                        <?php if ($mensajeError !== null): ?>
                             <div class="alert alert-danger text-center py-2 shadow-sm small" role="alert">
-                                <i class="bi bi-shield-x me-1"></i> Credenciales inválidas o cuenta bloqueada.
+                                <i class="bi bi-shield-x me-1"></i> <?= htmlspecialchars($mensajeError) ?>
                             </div>
                         <?php else: ?>
                             <div class="alert alert-info py-2 text-center small border-0 bg-info-subtle text-info-emphasis">

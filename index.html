@@ -6,14 +6,15 @@
     <script>
         let loginUrl = null;
 
-        if (window.location.protocol === "http:"){
+        if (window.location.protocol === "http:" || window.location.protocol === "https:") {
             loginUrl = new URL("./index.php", window.location.href);
         } else if (window.location.protocol === "file:") {
-            const projectPath = window.location.pathname.match(/\/htdocs\/(.*)$/i);
+            const normalizedPath = window.location.pathname.replace(/\\/g, "/");
+            const projectPath = normalizedPath.match(/\/htdocs\/(.*)$/i);
             if (projectPath) {
                 loginUrl = new URL(
                     projectPath[1].replace(/index\.html$/i, "index.php"),
-                    "https://localhost/"
+                    "http://localhost/"
                 );
             }
         }
@@ -30,7 +31,7 @@
                     : "Abra este proyecto mediante Apache en XAMPP.";
                 document.getElementById("login-link").hidden = true;
             });
-        } 
+        }
     </script>
 </head>
 <body style="background: #0f2027; color: #fff; font-family: 'Segoe UI', sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; text-align: center;">

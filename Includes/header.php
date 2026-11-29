@@ -6,12 +6,19 @@ if (!isset($_SESSION['admin_id'])) {
     header("Location: ../index.php");
     exit;
 }
+if (!headers_sent()) {
+    header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
+    header("Pragma: no-cache");
+    header("X-Content-Type-Options: nosniff");
+    header("X-Frame-Options: SAMEORIGIN");
+}
 ?>
 <!DOCTYPE html>
 <html lang="es">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="<?= htmlspecialchars(function_exists('generarTokenCSRF') ? generarTokenCSRF() : '', ENT_QUOTES, 'UTF-8') ?>">
     <title>Portal RRHH - U.E.N Luis Urdaneta</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath fill='%231e3c72' d='M32 4L8 14v16c0 15.2 10.2 28.8 24 32 13.8-3.2 24-16.8 24-32V14L32 4z'/%3E%3Ctext x='50%25' y='56%25' dominant-baseline='middle' text-anchor='middle' fill='%23ffffff' font-size='24' font-family='Arial' font-weight='bold'%3ELU%3C/text%3E%3C/svg%3E">
 
@@ -28,7 +35,7 @@ if (!isset($_SESSION['admin_id'])) {
     <link href="../CSS/estilos.css?v=<?= time() ?>" rel="stylesheet">
 
     <script>
-        // CONTROL DE INSTANCIA ÚNICA (PESTAÑAS) - SIN COLORES FIJOS NI EMOJIS
+        // CONTROL DE INSTANCIA ÚNICA (PESTAÑAS)
         const appChannel = new BroadcastChannel('rrhh_app_channel');
         let soyLaInstanciaOriginal = true;
 

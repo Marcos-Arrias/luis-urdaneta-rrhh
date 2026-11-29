@@ -1,59 +1,116 @@
 <?php
 require_once '../PHP/connection.php';
 
+// 1. PROTECCIÓN RBAC DE LA VISTA (HTTP 403)
+exigirAccesoVista($pdo, '/Pages/calendario.php', 'LEER');
+$uid = $_SESSION['admin_id'] ?? 0;
+
+$puedeCrear    = tienePermisoVista($pdo, $uid, '/Pages/calendario.php', 'CREAR');
+$puedeEditar   = tienePermisoVista($pdo, $uid, '/Pages/calendario.php', 'EDITAR');
+$puedeEliminar = tienePermisoVista($pdo, $uid, '/Pages/calendario.php', 'ELIMINAR');
+
+$dias_semana = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+$colores_validos = ['bg-primary', 'bg-success', 'bg-danger', 'bg-warning text-dark', 'bg-secondary'];
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    exigirCSRF();
     $a = $_POST['accion'] ?? '';
     try {
         $pdo->beginTransaction();
 
-        if ($a === 'crear') {
-            $pdo->prepare("INSERT INTO horarios_laborales (personal_id, dia_semana, hora_inicio, hora_fin, actividad, color_fondo) VALUES (?, ?, ?, ?, ?, ?)")
-                ->execute([$_POST['personal_id'], $_POST['dia_semana'], $_POST['hora_inicio'], $_POST['hora_fin'], $_POST['actividad'], $_POST['color_fondo']]);
-            registrarHistorial($pdo, 'Horarios', 'CREAR', "Turno agregado el {$_POST['dia_semana']}.", $pdo->lastInsertId());
-            $pdo->commit();
-            header("Location: calendario.php?msg=creado"); exit;
-            
-        } elseif ($a === 'editar') {
-            $pdo->prepare("UPDATE horarios_laborales SET personal_id=?, dia_semana=?, hora_inicio=?, hora_fin=?, actividad=?, color_fondo=? WHERE id=?")
-                ->execute([$_POST['personal_id'], $_POST['dia_semana'], $_POST['hora_inicio'], $_POST['hora_fin'], $_POST['actividad'], $_POST['color_fondo'], $_POST['id']]);
-            registrarHistorial($pdo, 'Horarios', 'ACTUALIZAR', "Turno modificado.", $_POST['id']);
-            $pdo->commit();
-            header("Location: calendario.php?msg=editado"); exit;
-            
+        if ($a === 'crear' || $a === 'editar') {
+            if ($a === 'crear' && !$puedeCrear) {
+                $pdo->rollBack(); http_response_code(403);
+                die("Acceso denegado (HTTP 403): Sin permiso para asignar turnos.");
+            }
+            if ($a === 'editar' && !$puedeEditar) {
+                $pdo->rollBack(); http_response_code(403);
+                die("Acceso denegado (HTTP 403): Sin permiso para editar turnos.");
+            }
+
+            $personal_id = intval($_POST['personal_id'] ?? 0);
+            $dia_semana  = $_POST['dia_semana'] ?? '';
+            $hora_inicio = trim($_POST['hora_inicio'] ?? '');
+            $hora_fin    = trim($_POST['hora_fin'] ?? '');
+            $actividad   = substr(trim($_POST['actividad'] ?? ''), 0, 150);
+            $color_fondo = in_array($_POST['color_fondo'] ?? '', $colores_validos, true) ? $_POST['color_fondo'] : 'bg-primary';
+
+            $chkP = $pdo->prepare("SELECT id FROM personal WHERE id = ? LIMIT 1");
+            $chkP->execute([$personal_id]);
+
+            if (!$chkP->fetchColumn() || !in_array($dia_semana, $dias_semana, true) || $actividad === '' ||
+                !preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $hora_inicio) || !preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $hora_fin) || $hora_fin <= $hora_inicio) {
+                $pdo->rollBack();
+                header("Location: calendario.php?msg=error_datos");
+                exit;
+            }
+
+            if ($a === 'crear') {
+                $pdo->prepare("INSERT INTO horarios_laborales (personal_id, dia_semana, hora_inicio, hora_fin, actividad, color_fondo) VALUES (?, ?, ?, ?, ?, ?)")
+                    ->execute([$personal_id, $dia_semana, $hora_inicio, $hora_fin, $actividad, $color_fondo]);
+                registrarHistorial($pdo, 'Horarios', 'CREAR', "Turno agregado el $dia_semana.", $pdo->lastInsertId());
+                $pdo->commit();
+                header("Location: calendario.php?msg=creado");
+                exit;
+            } else {
+                $id = intval($_POST['id'] ?? 0);
+                if ($id <= 0) {
+                    $pdo->rollBack();
+                    header("Location: calendario.php?msg=error_datos");
+                    exit;
+                }
+                $pdo->prepare("UPDATE horarios_laborales SET personal_id=?, dia_semana=?, hora_inicio=?, hora_fin=?, actividad=?, color_fondo=? WHERE id=?")
+                    ->execute([$personal_id, $dia_semana, $hora_inicio, $hora_fin, $actividad, $color_fondo, $id]);
+                registrarHistorial($pdo, 'Horarios', 'ACTUALIZAR', "Turno #$id modificado.", $id);
+                $pdo->commit();
+                header("Location: calendario.php?msg=editado");
+                exit;
+            }
         } elseif ($a === 'eliminar') {
-            $pdo->prepare("DELETE FROM horarios_laborales WHERE id=?")->execute([$_POST['id']]);
-            registrarHistorial($pdo, 'Horarios', 'ELIMINAR', "Turno eliminado.", $_POST['id']);
+            if (!$puedeEliminar) {
+                $pdo->rollBack(); http_response_code(403);
+                die("Acceso denegado (HTTP 403): Sin permiso para eliminar turnos.");
+            }
+            $id = intval($_POST['id'] ?? 0);
+            if ($id > 0) {
+                $pdo->prepare("DELETE FROM horarios_laborales WHERE id=?")->execute([$id]);
+                registrarHistorial($pdo, 'Horarios', 'ELIMINAR', "Turno #$id eliminado.", $id);
+            }
             $pdo->commit();
-            header("Location: calendario.php?msg=eliminado"); exit;
+            header("Location: calendario.php?msg=eliminado");
+            exit;
         }
+        $pdo->rollBack();
     } catch (PDOException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
-        die("Error DB: " . $e->getMessage());
+        die("Error DB: " . htmlspecialchars($e->getMessage()));
     }
 }
 
 $turnos_raw = $pdo->query("
-    SELECT h.*, p.nombres, p.apellidos, c.nombre as cargo 
+    SELECT h.*, p.nombres, p.apellidos, MAX(c.nombre) as cargo 
     FROM horarios_laborales h 
     INNER JOIN personal p ON h.personal_id = p.id 
     LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
     LEFT JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id 
-    GROUP BY h.id ORDER BY h.hora_inicio ASC
+    GROUP BY h.id, h.personal_id, h.dia_semana, h.hora_inicio, h.hora_fin, h.actividad, h.color_fondo, p.nombres, p.apellidos
+    ORDER BY h.hora_inicio ASC, h.hora_fin ASC
 ")->fetchAll();
 
-$dias_semana = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
-$matriz = []; $intervalos_unicos = []; $ids_procesados = []; 
+$matriz = [];
+$intervalos_ordenados = [];
 
 foreach ($turnos_raw as $t) {
-    if (in_array($t['id'], $ids_procesados)) continue; 
-    $ids_procesados[] = $t['id'];
+    $clave24 = $t['hora_inicio'] . '|' . $t['hora_fin'];
     $intervalo = date('h:i A', strtotime($t['hora_inicio'])) . ' - ' . date('h:i A', strtotime($t['hora_fin']));
-    if (!in_array($intervalo, $intervalos_unicos)) $intervalos_unicos[] = $intervalo;
-    $matriz[$intervalo][$t['dia_semana']][] = $t;
+    $intervalos_ordenados[$clave24] = $intervalo;
+    $matriz[$clave24][$t['dia_semana']][] = $t;
 }
-sort($intervalos_unicos);
+ksort($intervalos_ordenados);
 
-$personal_lista = $pdo->query("SELECT p.id, CONCAT(p.apellidos, ', ', p.nombres) as nombre FROM personal p WHERE p.estado_laboral='Activo' ORDER BY p.apellidos ASC")->fetchAll();
+$personal_lista = ($puedeCrear || $puedeEditar)
+    ? $pdo->query("SELECT p.id, CONCAT(p.apellidos, ', ', p.nombres) as nombre FROM personal p WHERE p.estado_laboral='Activo' ORDER BY p.apellidos ASC")->fetchAll()
+    : [];
 
 include '../Includes/header.php'; include '../Includes/sidebar.php';
 ?>
@@ -77,10 +134,28 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
         <h2 class="fw-bold mb-0"><i class="bi bi-calendar-week me-2 text-primary"></i> Horario Dinámico</h2>
         <p class="text-muted small mb-0">Organización visual de turnos semanales.</p>
     </div>
+    <?php if ($puedeCrear): ?>
     <button class="btn btn-primary shadow-sm rounded-pill px-4 fw-bold" data-bs-toggle="modal" data-bs-target="#modalTurno" onclick="limpiarFormularioTurno()">
         <i class="bi bi-plus-lg me-1"></i> Asignar Turno
     </button>
+    <?php endif; ?>
 </div>
+
+<?php if (isset($_GET['msg'])): ?>
+    <?php
+    $alertasCal = [
+        'creado'      => ['success', 'Turno asignado correctamente al horario semanal.'],
+        'editado'     => ['info',    'Turno actualizado correctamente.'],
+        'eliminado'   => ['danger',  'Turno eliminado del horario.'],
+        'error_datos' => ['warning', 'Verifica los datos del turno (la hora de salida debe ser posterior a la entrada).']
+    ];
+    if (isset($alertasCal[$_GET['msg']])): $ac = $alertasCal[$_GET['msg']]; ?>
+        <div class="alert alert-<?= $ac[0] ?> alert-dismissible fade show shadow-sm py-2">
+            <i class="bi bi-info-circle-fill me-2"></i> <?= $ac[1] ?>
+            <button type="button" class="btn-close pb-2" data-bs-dismiss="alert"></button>
+        </div>
+    <?php endif; ?>
+<?php endif; ?>
 
 <div class="schedule-grid">
     <?php foreach ($dias_semana as $dia): ?>
@@ -88,16 +163,16 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
         <div class="day-header <?= ($dia=='Sábado'||$dia=='Domingo')?'text-danger':'text-primary' ?>"><?= $dia ?></div>
         <?php 
         $hay_turnos = false;
-        foreach ($intervalos_unicos as $hora): 
-            if (isset($matriz[$hora][$dia])): 
+        foreach ($intervalos_ordenados as $clave24 => $hora): 
+            if (isset($matriz[$clave24][$dia])): 
                 $hay_turnos = true;
-                $empleados = $matriz[$hora][$dia]; 
+                $empleados = $matriz[$clave24][$dia]; 
                 $total = count($empleados);
-                $color = $empleados[0]['color_fondo']; 
+                $color = in_array($empleados[0]['color_fondo'], $colores_validos, true) ? $empleados[0]['color_fondo'] : 'bg-primary';
         ?>
-            <div class="shift-card <?= $color ?>" onclick='abrirModalGestion(<?= json_encode($empleados) ?>, "<?= $dia ?>", "<?= $hora ?>")'>
+            <div class="shift-card <?= htmlspecialchars($color) ?>" onclick='abrirModalGestion(<?= htmlspecialchars(json_encode($empleados), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode($dia), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode($hora), ENT_QUOTES, 'UTF-8') ?>)'>
                 <div class="shift-count"><i class="bi bi-people-fill"></i> <?= $total ?></div>
-                <div class="shift-time"><i class="bi bi-clock-fill me-1"></i> <?= str_replace("-", "<i class='bi bi-arrow-right mx-1'></i>", $hora) ?></div>
+                <div class="shift-time"><i class="bi bi-clock-fill me-1"></i> <?= str_replace("-", "<i class='bi bi-arrow-right mx-1'></i>", htmlspecialchars($hora)) ?></div>
                 <div class="shift-title"><?= htmlspecialchars($empleados[0]['actividad']) ?></div>
                 <div class="d-flex flex-wrap gap-1 mt-2">
                     <?php 
@@ -120,25 +195,108 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
     <?php endforeach; ?>
 </div>
 
+<?php if ($puedeCrear || $puedeEditar): ?>
 <div class="modal fade" id="modalTurno" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
-    <div class="modal-header bg-primary text-white"><h5 class="modal-title">Asignar Turno</h5><button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button></div>
+    <div class="modal-header bg-primary text-white"><h5 class="modal-title" id="tituloModalTurno">Asignar Turno</h5><button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button></div>
     <form action="" method="POST"><div class="modal-body">
+        <?= campoCSRF() ?>
         <input type="hidden" name="accion" id="accion" value="crear"><input type="hidden" name="id" id="turno_id">
-        <div class="mb-3"><label>Trabajador</label><select name="personal_id" id="personal_id" class="form-select" required><option value="">Seleccione...</option><?php foreach ($personal_lista as $p): ?><option value="<?= $p['id'] ?>"><?= htmlspecialchars($p['nombre']) ?></option><?php endforeach; ?></select></div>
+        <div class="mb-3"><label>Trabajador</label><select name="personal_id" id="personal_id" class="form-select" required><option value="">Seleccione...</option><?php foreach ($personal_lista as $p): ?><option value="<?= (int)$p['id'] ?>"><?= htmlspecialchars($p['nombre']) ?></option><?php endforeach; ?></select></div>
         <div class="mb-3"><label>Día</label><select name="dia_semana" id="dia_semana" class="form-select" required><?php foreach ($dias_semana as $d) echo "<option value='$d'>$d</option>"; ?></select></div>
         <div class="row mb-3"><div class="col-6"><label>Entrada</label><input type="time" name="hora_inicio" id="hora_inicio" class="form-control" required></div><div class="col-6"><label>Salida</label><input type="time" name="hora_fin" id="hora_fin" class="form-control" required></div></div>
-        <div class="mb-3"><label>Actividad</label><input type="text" name="actividad" id="actividad" class="form-control" required></div>
+        <div class="mb-3"><label>Actividad</label><input type="text" name="actividad" id="actividad" class="form-control" maxlength="150" required></div>
         <div class="mb-3"><label>Color</label><select name="color_fondo" id="color_fondo" class="form-select"><option value="bg-primary">Azul</option><option value="bg-success">Verde</option><option value="bg-danger">Rojo</option><option value="bg-warning text-dark">Amarillo</option><option value="bg-secondary">Gris</option></select></div>
     </div><div class="modal-footer"><button type="submit" class="btn btn-primary w-100">Guardar Turno</button></div></form>
 </div></div></div>
+<?php endif; ?>
 
-<div class="modal fade" id="modalGestionGrupo" tabindex="-1"><div class="modal-dialog modal-lg"><div class="modal-content"><div class="modal-header bg-dark text-white"><h5 class="modal-title">Personal Asignado</h5><button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button></div><div class="modal-body bg-body-tertiary"><div class="alert alert-secondary text-center"><strong id="grupoDia"></strong> | <span id="grupoHora"></span></div><table class="table bg-body"><thead><tr><th>Empleado</th><th>Cargo</th><th>Actividad</th><th>Acciones</th></tr></thead><tbody id="tablaEmpleadosGrupo"></tbody></table></div></div></div></div>
-<form id="formEliminar" action="" method="POST" style="display:none;"><input type="hidden" name="accion" value="eliminar"><input type="hidden" name="id" id="delete_id"></form>
+<div class="modal fade" id="modalGestionGrupo" tabindex="-1"><div class="modal-dialog modal-lg"><div class="modal-content"><div class="modal-header bg-dark text-white"><h5 class="modal-title">Personal Asignado</h5><button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button></div><div class="modal-body bg-body-tertiary"><div class="alert alert-secondary text-center"><strong id="grupoDia"></strong> | <span id="grupoHora"></span></div><table class="table bg-body"><thead><tr><th>Empleado</th><th>Cargo</th><th>Actividad</th><?php if ($puedeEditar || $puedeEliminar): ?><th>Acciones</th><?php endif; ?></tr></thead><tbody id="tablaEmpleadosGrupo"></tbody></table></div></div></div></div>
+
+<?php if ($puedeEliminar): ?>
+<form id="formEliminar" action="" method="POST" style="display:none;">
+    <?= campoCSRF() ?>
+    <input type="hidden" name="accion" value="eliminar">
+    <input type="hidden" name="id" id="delete_id">
+</form>
+<?php endif; ?>
 
 <script>
-function limpiarFormularioTurno() { document.getElementById("accion").value = "crear"; document.getElementById("turno_id").value = ""; document.getElementById("personal_id").value = ""; }
-function cargarEdicion(datos) { bootstrap.Modal.getInstance(document.getElementById('modalGestionGrupo'))?.hide(); document.getElementById("accion").value = "editar"; document.getElementById("turno_id").value = datos.id; document.getElementById("personal_id").value = datos.personal_id; document.getElementById("dia_semana").value = datos.dia_semana; document.getElementById("hora_inicio").value = datos.hora_inicio; document.getElementById("hora_fin").value = datos.hora_fin; document.getElementById("actividad").value = datos.actividad; document.getElementById("color_fondo").value = datos.color_fondo; new bootstrap.Modal(document.getElementById('modalTurno')).show(); }
-function eliminarTurno(id) { if (confirm('¿Eliminar turno?')) { document.getElementById('delete_id').value = id; document.getElementById('formEliminar').submit(); } }
-function abrirModalGestion(empleados, dia, hora) { document.getElementById('grupoDia').textContent = dia; document.getElementById('grupoHora').textContent = hora; let tbody = document.getElementById('tablaEmpleadosGrupo'); tbody.innerHTML = ''; empleados.forEach(emp => { let tr = document.createElement('tr'); let jsonEmp = JSON.stringify(emp).replace(/'/g, "&apos;").replace(/"/g, "&quot;"); tr.innerHTML = `<td>${emp.apellidos}, ${emp.nombres}</td><td>${emp.cargo}</td><td>${emp.actividad}</td><td><button class="btn btn-sm btn-warning me-1" onclick="cargarEdicion(${jsonEmp})"><i class="bi bi-pencil"></i></button><button class="btn btn-sm btn-danger" onclick="eliminarTurno(${emp.id})"><i class="bi bi-trash"></i></button></td>`; tbody.appendChild(tr); }); new bootstrap.Modal(document.getElementById('modalGestionGrupo')).show(); }
+const PUEDE_EDITAR_CAL = <?= $puedeEditar ? 'true' : 'false' ?>;
+const PUEDE_ELIMINAR_CAL = <?= $puedeEliminar ? 'true' : 'false' ?>;
+
+function limpiarFormularioTurno() {
+    if (!document.getElementById("accion")) return;
+    document.getElementById("tituloModalTurno").innerText = "Asignar Turno";
+    document.getElementById("accion").value = "crear";
+    document.getElementById("turno_id").value = "";
+    document.getElementById("personal_id").value = "";
+    document.getElementById("hora_inicio").value = "";
+    document.getElementById("hora_fin").value = "";
+    document.getElementById("actividad").value = "";
+    document.getElementById("color_fondo").value = "bg-primary";
+}
+function cargarEdicion(datos) {
+    if (!PUEDE_EDITAR_CAL || !document.getElementById("accion")) return;
+    bootstrap.Modal.getInstance(document.getElementById('modalGestionGrupo'))?.hide();
+    document.getElementById("tituloModalTurno").innerText = "Editar Turno";
+    document.getElementById("accion").value = "editar";
+    document.getElementById("turno_id").value = datos.id;
+    document.getElementById("personal_id").value = datos.personal_id;
+    document.getElementById("dia_semana").value = datos.dia_semana;
+    document.getElementById("hora_inicio").value = datos.hora_inicio ? datos.hora_inicio.substring(0, 5) : '';
+    document.getElementById("hora_fin").value = datos.hora_fin ? datos.hora_fin.substring(0, 5) : '';
+    document.getElementById("actividad").value = datos.actividad;
+    document.getElementById("color_fondo").value = datos.color_fondo;
+    new bootstrap.Modal(document.getElementById('modalTurno')).show();
+}
+function eliminarTurno(id) {
+    if (!PUEDE_ELIMINAR_CAL) return;
+    if (confirm('¿Eliminar turno?')) { document.getElementById('delete_id').value = id; document.getElementById('formEliminar').submit(); }
+}
+function abrirModalGestion(empleados, dia, hora) {
+    document.getElementById('grupoDia').textContent = dia;
+    document.getElementById('grupoHora').textContent = hora;
+    let tbody = document.getElementById('tablaEmpleadosGrupo');
+    tbody.innerHTML = '';
+
+    empleados.forEach(emp => {
+        const tr = document.createElement('tr');
+
+        const tdNombre = document.createElement('td');
+        tdNombre.textContent = `${emp.apellidos}, ${emp.nombres}`;
+        tr.appendChild(tdNombre);
+
+        const tdCargo = document.createElement('td');
+        tdCargo.textContent = emp.cargo || 'S/C';
+        tr.appendChild(tdCargo);
+
+        const tdAct = document.createElement('td');
+        tdAct.textContent = emp.actividad;
+        tr.appendChild(tdAct);
+
+        if (PUEDE_EDITAR_CAL || PUEDE_ELIMINAR_CAL) {
+            const tdAcc = document.createElement('td');
+            if (PUEDE_EDITAR_CAL) {
+                const btnEdit = document.createElement('button');
+                btnEdit.type = 'button';
+                btnEdit.className = 'btn btn-sm btn-warning me-1';
+                btnEdit.innerHTML = '<i class="bi bi-pencil"></i>';
+                btnEdit.addEventListener('click', () => cargarEdicion(emp));
+                tdAcc.appendChild(btnEdit);
+            }
+            if (PUEDE_ELIMINAR_CAL) {
+                const btnDel = document.createElement('button');
+                btnDel.type = 'button';
+                btnDel.className = 'btn btn-sm btn-danger';
+                btnDel.innerHTML = '<i class="bi bi-trash"></i>';
+                btnDel.addEventListener('click', () => eliminarTurno(emp.id));
+                tdAcc.appendChild(btnDel);
+            }
+            tr.appendChild(tdAcc);
+        }
+        tbody.appendChild(tr);
+    });
+    new bootstrap.Modal(document.getElementById('modalGestionGrupo')).show();
+}
 </script>
 <?php include '../Includes/footer.php'; ?>

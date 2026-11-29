@@ -1,23 +1,23 @@
 // Función súper segura para evitar caídas de JS si falta un campo
-const setVal = (id, val) => { 
-    let el = document.getElementById(id); 
-    if (el) el.value = val; 
+const setVal = (id, val) => {
+    let el = document.getElementById(id);
+    if (el) el.value = val;
 };
 
 // ==========================================
 // 1. FORMULARIO DE PERSONAL (LIMPIEZA SEGURA)
 // ==========================================
 function limpiarFormulario() {
-    if (!document.getElementById("accion")) return; 
-    
+    if (!document.getElementById("accion")) return;
+
     setVal("accion", "crear");
     setVal("registro_id", "");
     setVal("cedula", "");
     setVal("nombres", "");
     setVal("apellidos", "");
     setVal("telefono", "");
-    setVal("cargo_area_id", ""); 
-    setVal("estado_laboral", "Activo"); 
+    setVal("cargo_area_id", "");
+    setVal("estado_laboral", "Activo");
     setVal("fecha_ingreso", "");
 
     setVal("fecha_ingreso_mppe", "");
@@ -49,7 +49,7 @@ function limpiarFormulario() {
     setVal("talla_calzado", "");
     setVal("banco_nomina", "");
     setVal("cuenta_bancaria", "");
-    
+
     let colapso = document.getElementById("datosMiscelaneos");
     if (colapso && colapso.classList.contains('show') && typeof bootstrap !== 'undefined') {
         new bootstrap.Collapse(colapso, {toggle: false}).hide();
@@ -61,18 +61,18 @@ function limpiarFormulario() {
 // ==========================================
 function editarRegistro(btn) {
     if (!document.getElementById("accion")) return;
-    
+
     try {
         let d = JSON.parse(btn.getAttribute("data-empleado"));
-        
+
         setVal("accion", "editar");
         setVal("registro_id", d.id);
         setVal("cedula", d.cedula);
         setVal("nombres", d.nombres);
         setVal("apellidos", d.apellidos);
         setVal("telefono", d.telefono || "");
-        setVal("cargo_area_id", d.cargo_area_id); 
-        setVal("estado_laboral", d.estado_laboral); 
+        setVal("cargo_area_id", d.cargo_area_id);
+        setVal("estado_laboral", d.estado_laboral);
         setVal("fecha_ingreso", d.fecha_ingreso);
 
         setVal("fecha_ingreso_mppe", d.fecha_ingreso_mppe || "");
@@ -109,15 +109,15 @@ function editarRegistro(btn) {
 }
 
 // ==========================================
-// 3. VER EXPEDIENTE EN OFFCANVAS
+// 3. VER EXPEDIENTE EN OFFCANVAS (DOM SEGURO)
 // ==========================================
 function verDetallesExtra(btn) {
     try {
         let d = JSON.parse(btn.getAttribute("data-empleado"));
         const setTxt = (id, val) => { let el = document.getElementById(id); if (el) el.innerText = val; };
 
-        setTxt("oc_nombre", d.nombres + " " + d.apellidos);
-        setTxt("oc_cedula", "V-" + d.cedula);
+        setTxt("oc_nombre", (d.nombres || "") + " " + (d.apellidos || ""));
+        setTxt("oc_cedula", "V-" + (d.cedula || ""));
         setTxt("oc_edad", d.edad ? d.edad + " Años" : "Edad: N/A");
 
         let galeria = document.getElementById("oc_galeria");
@@ -126,12 +126,29 @@ function verDetallesExtra(btn) {
             if (d.galeria_archivos) {
                 let lista = d.galeria_archivos.split("||");
                 lista.forEach(item => {
-                    let [clave, codigo, ruta] = item.split("::");
+                    let partes = item.split("::");
+                    let clave  = partes[0] || "OTR";
+                    let codigo = partes[1] || "Archivo";
+                    let ruta   = partes[2] || "#";
                     let badgeClass = clave === 'FOT' ? 'bg-success' : (clave === 'CED' ? 'bg-primary' : 'bg-secondary');
-                    galeria.innerHTML += `<a href="${ruta}" target="_blank" class="badge ${badgeClass} text-decoration-none p-2 shadow-sm"><i class="bi bi-file-earmark-arrow-down me-1"></i> ${codigo}</a>`;
+
+                    let a = document.createElement("a");
+                    a.href = ruta;
+                    a.target = "_blank";
+                    a.rel = "noopener noreferrer";
+                    a.className = `badge ${badgeClass} text-decoration-none p-2 shadow-sm`;
+
+                    let icon = document.createElement("i");
+                    icon.className = "bi bi-file-earmark-arrow-down me-1";
+                    a.appendChild(icon);
+                    a.appendChild(document.createTextNode(codigo));
+                    galeria.appendChild(a);
                 });
             } else {
-                galeria.innerHTML = '<span class="text-muted small">No hay archivos adjuntos.</span>';
+                let span = document.createElement("span");
+                span.className = "text-muted small";
+                span.textContent = "No hay archivos adjuntos.";
+                galeria.appendChild(span);
             }
         }
 
@@ -142,7 +159,7 @@ function verDetallesExtra(btn) {
         setTxt("oc_turno", d.turno || "Mañana");
         setTxt("oc_horas", d.horas_laborales || "0");
         setTxt("oc_fecha_mppe", d.fecha_ingreso_mppe || "No registrada");
-        setTxt("oc_servicio", (d.anios_servicio !== null) ? d.anios_servicio + " Años" : "0 Años");
+        setTxt("oc_servicio", (d.anios_servicio !== null && d.anios_servicio !== undefined) ? d.anios_servicio + " Años" : "0 Años");
 
         setTxt("oc_civil", d.estado_civil || "N/A");
         setTxt("oc_hijos", d.cantidad_hijos || "0");
@@ -153,8 +170,13 @@ function verDetallesExtra(btn) {
         setTxt("oc_mun_parr", (d.municipio || "-") + " / " + (d.parroquia || "-"));
         setTxt("oc_votacion", d.centro_votacion || "No asignado");
 
+        let saludResumen = [];
+        if (d.patologias) saludResumen.push(d.patologias);
+        if (d.alergias_medicas) saludResumen.push("Alergias: " + d.alergias_medicas);
+        if (d.condiciones_especiales) saludResumen.push("Condiciones: " + d.condiciones_especiales);
+
         setTxt("oc_sangre", d.tipo_sangre || "N/A");
-        setTxt("oc_patologias", d.patologias || "Ninguna");
+        setTxt("oc_patologias", saludResumen.length > 0 ? saludResumen.join(" | ") : "Ninguna");
         setTxt("oc_medicamentos", d.medicamentos_permanentes || "Ninguno");
         setTxt("oc_camisa", d.talla_camisa || "-");
         setTxt("oc_pantalon", d.talla_pantalon || "-");
@@ -165,45 +187,56 @@ function verDetallesExtra(btn) {
 }
 
 // ==========================================
-// 4. AGREGAR CARGO RÁPIDO (AJAX)
+// 4. AGREGAR CARGO RÁPIDO (AJAX CON CSRF)
 // ==========================================
 function agregarCargoRapido(tipoPersonalId, selectId) {
     setVal('quick_tipo_id', tipoPersonalId);
     setVal('quick_select_id', selectId);
-    setVal('quick_nombre_cargo', ''); 
-    setVal('quick_descripcion_cargo', ''); 
+    setVal('quick_nombre_cargo', '');
+    setVal('quick_descripcion_cargo', '');
     new bootstrap.Modal(document.getElementById('modalQuickAddCargo')).show();
 }
 
 async function guardarCargoModal() {
-    let nombre = document.getElementById('quick_nombre_cargo').value.trim();
-    let descripcion = document.getElementById('quick_descripcion_cargo').value.trim();
-    let tipoId = document.getElementById('quick_tipo_id').value;
-    let selectId = document.getElementById('quick_select_id').value;
+    let nombre = document.getElementById('quick_nombre_cargo')?.value.trim() || "";
+    let descripcion = document.getElementById('quick_descripcion_cargo')?.value.trim() || "";
+    let tipoId = document.getElementById('quick_tipo_id')?.value || "";
+    let selectId = document.getElementById('quick_select_id')?.value || "";
     let btn = document.getElementById('btnGuardarQuick');
 
     if (nombre === "") { alert("Por favor escriba el nombre."); return; }
 
-    btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
 
     try {
         let formData = new FormData();
+        formData.append('csrf_token', window.CSRF_TOKEN || '');
         formData.append('nombre', nombre);
         formData.append('descripcion', descripcion);
         formData.append('tipo_personal_id', tipoId);
 
-        let response = await fetch('../PHP/ajax_agregar_cargo.php', { method: 'POST', body: formData });
+        let response = await fetch('../PHP/ajax_agregar_cargo.php', {
+            method: 'POST',
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            body: formData
+        });
         let data = await response.json();
 
-        if (data.success) {
+        if (response.ok && data.success) {
             let select = document.getElementById(selectId);
             if (select) {
                 select.add(new Option(data.nombre, data.id));
-                select.value = data.id; 
+                select.value = data.id;
             }
-            bootstrap.Modal.getInstance(document.getElementById('modalQuickAddCargo')).hide();
-        } else { alert("Error: " + data.error); }
-    } catch (error) { alert("Error de conexión al guardar."); }
-    
-    btn.disabled = false; btn.innerHTML = 'Guardar en Catálogo';
+            bootstrap.Modal.getInstance(document.getElementById('modalQuickAddCargo'))?.hide();
+        } else {
+            alert("Error: " + (data.error || "No se pudo guardar el cargo."));
+        }
+    } catch (error) {
+        alert("Error de conexión al guardar.");
+    }
+
+    btn.disabled = false;
+    btn.innerHTML = 'Guardar en Catálogo';
 }

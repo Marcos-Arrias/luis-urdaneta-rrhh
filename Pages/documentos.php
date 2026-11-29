@@ -1,163 +1,178 @@
 <?php
 require_once '../PHP/connection.php';
 
-if (!isset($_SESSION['admin_id'])) {
-    header("Location: ../index.php");
-    exit;
-}
+// 1. PROTECCIÓN RBAC DE LA VISTA (HTTP 403)
+exigirAccesoVista($pdo, '/Pages/documentos.php', 'LEER');
+$usuario_actual_id = $_SESSION['admin_id'] ?? 0;
 
-$usuario_actual_id = $_SESSION['admin_id'];
+$puedeCrear    = tienePermisoVista($pdo, $usuario_actual_id, '/Pages/documentos.php', 'CREAR');
+$puedeEditar   = tienePermisoVista($pdo, $usuario_actual_id, '/Pages/documentos.php', 'EDITAR');
+$puedeEliminar = tienePermisoVista($pdo, $usuario_actual_id, '/Pages/documentos.php', 'ELIMINAR');
 
-$pdo->exec("CREATE TABLE IF NOT EXISTS cat_tipos_documentos (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    clave CHAR(3) NOT NULL UNIQUE,
-    nombre VARCHAR(60) NOT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
-
-if ($pdo->query("SELECT COUNT(*) FROM cat_tipos_documentos")->fetchColumn() == 0) {
-    $pdo->exec("INSERT INTO cat_tipos_documentos (id, clave, nombre) VALUES
-        (1, 'CED', 'Cédula de Identidad'),
-        (2, 'FOT', 'Fotografía Tamaño Carnet'),
-        (3, 'TIT', 'Título Universitario o Certificado'),
-        (4, 'MED', 'Informe o Certificado Médico'),
-        (5, 'SOP', 'Soporte de Justificación / Reposo'),
-        (6, 'MEM', 'Memorándum o Acta Institucional'),
-        (7, 'OTR', 'Otro Documento')");
-}
-
-$pdo->exec("CREATE TABLE IF NOT EXISTS documentos (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    tipo_documento_id INT NOT NULL,
-    codigo_archivo VARCHAR(100) NOT NULL UNIQUE,
-    nombre_original VARCHAR(200) NOT NULL,
-    ruta_archivo VARCHAR(255) NOT NULL,
-    mime_type VARCHAR(100) NOT NULL,
-    tamano_bytes BIGINT DEFAULT 0,
-    hash_verificacion VARCHAR(64) DEFAULT NULL,
-    fecha_subida TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (tipo_documento_id) REFERENCES cat_tipos_documentos(id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
-
-$pdo->exec("CREATE TABLE IF NOT EXISTS documentos_enlaces (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    documento_id INT NOT NULL,
-    tabla_destino ENUM('personal','asistencias','cronograma_eventos','institucional') NOT NULL,
-    registro_id INT NOT NULL,
-    notas VARCHAR(255) DEFAULT NULL,
-    KEY idx_busqueda_enlace (tabla_destino, registro_id),
-    FOREIGN KEY (documento_id) REFERENCES documentos(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
-
-$puedeLeer     = tienePermisoReBAC($pdo, $usuario_actual_id, 'documentos', 'leer');
-$puedeCrear    = tienePermisoReBAC($pdo, $usuario_actual_id, 'documentos', 'crear');
-$puedeEditar   = tienePermisoReBAC($pdo, $usuario_actual_id, 'documentos', 'editar');
-$puedeEliminar = tienePermisoReBAC($pdo, $usuario_actual_id, 'documentos', 'eliminar');
-
-if (!$puedeLeer) {
-    include '../Includes/header.php'; include '../Includes/sidebar.php';
-    echo '<div class="alert alert-danger shadow-sm p-4 text-center rounded-4 mt-5">
-            <i class="bi bi-shield-lock-fill fs-1 d-block mb-2"></i>
-            <h4>Acceso Restringido</h4>
-            <p class="mb-0">Tu cuenta no tiene permisos habilitados para ver la sección de documentos.</p>
-          </div>';
-    include '../Includes/footer.php';
-    exit;
-}
-
+// 2. PROCESAMIENTO POST CON VALIDACIÓN CSRF, RBAC Y ARCHIVOS SEGUROS
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    exigirCSRF();
     $accion = $_POST['accion'] ?? '';
+    $destinosValidos = ['institucional', 'personal', 'cronograma_eventos'];
 
     try {
         if ($accion === 'subir_documento') {
-            if (!$puedeCrear) die("Sin permiso para subir documentos.");
-            
-            if (empty($_FILES['archivo']['tmp_name']) || $_FILES['archivo']['error'] !== UPLOAD_ERR_OK) {
-                header("Location: documentos.php?msg=err_archivo"); exit;
+            if (!$puedeCrear) {
+                http_response_code(403);
+                die("Acceso denegado (HTTP 403): Sin permiso para subir documentos.");
             }
 
-            $tipo_id = intval($_POST['tipo_documento_id']);
+            if (empty($_FILES['archivo']['tmp_name']) || ($_FILES['archivo']['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
+                header("Location: documentos.php?msg=err_archivo");
+                exit;
+            }
+
+            $val = validarArchivoSubido($_FILES['archivo']);
+            if (!$val['ok']) {
+                header("Location: documentos.php?msg=err_ext");
+                exit;
+            }
+
+            $tipo_id       = intval($_POST['tipo_documento_id'] ?? 0);
             $tabla_destino = $_POST['tabla_destino'] ?? 'institucional';
-            $registro_id = intval($_POST['registro_id'] ?? 0);
-            $notas = trim($_POST['notas'] ?? '');
+            $registro_id   = intval($_POST['registro_id'] ?? 0);
+            $notas         = substr(trim($_POST['notas'] ?? ''), 0, 255);
 
-            if ($tabla_destino !== 'institucional' && $registro_id <= 0) {
-                header("Location: documentos.php?msg=err_destino"); exit;
+            if (!in_array($tabla_destino, $destinosValidos, true)) {
+                header("Location: documentos.php?msg=err_destino");
+                exit;
             }
 
-            $nombreOrig = $_FILES['archivo']['name'];
-            $ext = strtolower(pathinfo($nombreOrig, PATHINFO_EXTENSION));
-            $permitidos = ['jpg', 'jpeg', 'png', 'webp', 'pdf', 'doc', 'docx', 'xls', 'xlsx'];
-            if (!in_array($ext, $permitidos)) {
-                header("Location: documentos.php?msg=err_ext"); exit;
+            if ($tabla_destino === 'personal') {
+                $chkP = $pdo->prepare("SELECT id FROM personal WHERE id = ? LIMIT 1");
+                $chkP->execute([$registro_id]);
+                if (!$chkP->fetchColumn()) {
+                    header("Location: documentos.php?msg=err_destino");
+                    exit;
+                }
+            } elseif ($tabla_destino === 'cronograma_eventos') {
+                $chkE = $pdo->prepare("SELECT id FROM cronograma_eventos WHERE id = ? LIMIT 1");
+                $chkE->execute([$registro_id]);
+                if (!$chkE->fetchColumn()) {
+                    header("Location: documentos.php?msg=err_destino");
+                    exit;
+                }
+            } else {
+                $registro_id = 0;
             }
 
-            $stmtT = $pdo->prepare("SELECT clave FROM cat_tipos_documentos WHERE id = ?");
+            $stmtT = $pdo->prepare("SELECT id, clave FROM cat_tipos_documentos WHERE id = ?");
             $stmtT->execute([$tipo_id]);
-            $clave = $stmtT->fetchColumn() ?: 'OTR';
+            $rowTipo = $stmtT->fetch();
+            $tipoDocId = $rowTipo ? (int)$rowTipo['id'] : 7;
+            $clave     = $rowTipo ? $rowTipo['clave'] : 'OTR';
 
             $dir = '../documentos/';
-            if (!file_exists($dir)) mkdir($dir, 0777, true);
+            asegurarDirectorioDocumentos($dir);
 
-            $codigo = sprintf("DOC_%s_%s_%03d.%s", $clave, date('Ymd_His'), rand(100, 999), $ext);
+            $ext        = $val['ext'];
+            $tamano     = $val['tamano'];
+            $mime       = $val['mime'];
+            $nombreOrig = basename($_FILES['archivo']['name']);
+            $hash       = hash_file('sha256', $_FILES['archivo']['tmp_name']);
+
+            $codigo = sprintf("DOC_%s_%s_%s.%s", $clave, date('Ymd_His'), bin2hex(random_bytes(3)), $ext);
             $rutaFinal = $dir . $codigo;
-
-            $tamano = $_FILES['archivo']['size'];
-            $mime = $_FILES['archivo']['type'] ?: mime_content_type($_FILES['archivo']['tmp_name']);
-            $hash = hash_file('sha256', $_FILES['archivo']['tmp_name']);
 
             if (move_uploaded_file($_FILES['archivo']['tmp_name'], $rutaFinal)) {
                 $pdo->beginTransaction();
                 $stmtDoc = $pdo->prepare("INSERT INTO documentos (tipo_documento_id, codigo_archivo, nombre_original, ruta_archivo, mime_type, tamano_bytes, hash_verificacion) VALUES (?, ?, ?, ?, ?, ?, ?)");
-                $stmtDoc->execute([$tipo_id, $codigo, $nombreOrig, $rutaFinal, $mime, $tamano, $hash]);
+                $stmtDoc->execute([$tipoDocId, $codigo, $nombreOrig, $rutaFinal, $mime, $tamano, $hash]);
                 $docId = $pdo->lastInsertId();
 
-                if ($tabla_destino === 'institucional') $registro_id = 0;
                 $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, tabla_destino, registro_id, notas) VALUES (?, ?, ?, ?)")
                     ->execute([$docId, $tabla_destino, $registro_id, $notas]);
 
                 registrarHistorial($pdo, 'Documentos', 'CREAR', "Subió el archivo $nombreOrig ($codigo).", $docId);
                 $pdo->commit();
-                header("Location: documentos.php?msg=subido"); exit;
+                header("Location: documentos.php?msg=subido");
+                exit;
             }
+            header("Location: documentos.php?msg=err_archivo");
+            exit;
         }
         elseif ($accion === 'vincular_extra') {
-            if (!$puedeEditar) die("Sin permiso para asociar documentos.");
-            
-            $docId = intval($_POST['documento_id']);
-            $tabla_destino = $_POST['tabla_destino'];
-            $registro_id = ($tabla_destino === 'institucional') ? 0 : intval($_POST['registro_id'] ?? 0);
-            $notas = trim($_POST['notas'] ?? '');
-
-            if ($tabla_destino !== 'institucional' && $registro_id <= 0) {
-                header("Location: documentos.php?msg=err_destino"); exit;
+            if (!$puedeEditar) {
+                http_response_code(403);
+                die("Acceso denegado (HTTP 403): Sin permiso para asociar documentos.");
             }
 
-            $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, tabla_destino, registro_id, notas) VALUES (?, ?, ?, ?)")
-                ->execute([$docId, $tabla_destino, $registro_id, $notas]);
+            $docId         = intval($_POST['documento_id'] ?? 0);
+            $tabla_destino = $_POST['tabla_destino'] ?? '';
+            $registro_id   = ($tabla_destino === 'institucional') ? 0 : intval($_POST['registro_id'] ?? 0);
+            $notas         = substr(trim($_POST['notas'] ?? ''), 0, 255);
 
-            registrarHistorial($pdo, 'Documentos', 'ACTUALIZAR', "Asoció el documento #$docId con otro registro.", $docId);
-            header("Location: documentos.php?msg=vinculado"); exit;
+            if ($docId <= 0 || !in_array($tabla_destino, $destinosValidos, true)) {
+                header("Location: documentos.php?msg=err_destino");
+                exit;
+            }
+
+            $chkDoc = $pdo->prepare("SELECT id FROM documentos WHERE id = ? LIMIT 1");
+            $chkDoc->execute([$docId]);
+            if (!$chkDoc->fetchColumn()) {
+                header("Location: documentos.php?msg=err_destino");
+                exit;
+            }
+
+            if ($tabla_destino === 'personal') {
+                $chkP = $pdo->prepare("SELECT id FROM personal WHERE id = ? LIMIT 1");
+                $chkP->execute([$registro_id]);
+                if (!$chkP->fetchColumn()) {
+                    header("Location: documentos.php?msg=err_destino");
+                    exit;
+                }
+            } elseif ($tabla_destino === 'cronograma_eventos') {
+                $chkE = $pdo->prepare("SELECT id FROM cronograma_eventos WHERE id = ? LIMIT 1");
+                $chkE->execute([$registro_id]);
+                if (!$chkE->fetchColumn()) {
+                    header("Location: documentos.php?msg=err_destino");
+                    exit;
+                }
+            }
+
+            $chkDup = $pdo->prepare("SELECT id FROM documentos_enlaces WHERE documento_id = ? AND tabla_destino = ? AND registro_id = ? LIMIT 1");
+            $chkDup->execute([$docId, $tabla_destino, $registro_id]);
+            if (!$chkDup->fetchColumn()) {
+                $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, tabla_destino, registro_id, notas) VALUES (?, ?, ?, ?)")
+                    ->execute([$docId, $tabla_destino, $registro_id, $notas]);
+                registrarHistorial($pdo, 'Documentos', 'ACTUALIZAR', "Asoció el documento #$docId con otro registro.", $docId);
+            }
+            header("Location: documentos.php?msg=vinculado");
+            exit;
         }
         elseif ($accion === 'eliminar_documento') {
-            if (!$puedeEliminar) die("Sin permiso para eliminar documentos.");
-            
-            $docId = intval($_POST['id']);
+            if (!$puedeEliminar) {
+                http_response_code(403);
+                die("Acceso denegado (HTTP 403): Sin permiso para eliminar documentos.");
+            }
+
+            $docId = intval($_POST['id'] ?? 0);
             $stmtD = $pdo->prepare("SELECT codigo_archivo, ruta_archivo FROM documentos WHERE id = ?");
             $stmtD->execute([$docId]);
             $doc = $stmtD->fetch();
 
             if ($doc) {
-                if (file_exists($doc['ruta_archivo'])) @unlink($doc['ruta_archivo']);
-                $rutaThumb = dirname($doc['ruta_archivo']) . '/thumbs/thumb_' . pathinfo($doc['ruta_archivo'], PATHINFO_FILENAME) . '.jpg';
-if (file_exists($rutaThumb)) @unlink($rutaThumb);
+                $baseDirReal = realpath(__DIR__ . '/../documentos');
+                $rutaReal    = realpath($doc['ruta_archivo']);
+                if ($baseDirReal && $rutaReal && strpos($rutaReal, $baseDirReal . DIRECTORY_SEPARATOR) === 0 && is_file($rutaReal)) {
+                    @unlink($rutaReal);
+                    $rutaThumb = dirname($rutaReal) . DIRECTORY_SEPARATOR . 'thumbs' . DIRECTORY_SEPARATOR . 'thumb_' . pathinfo($rutaReal, PATHINFO_FILENAME) . '.jpg';
+                    if (is_file($rutaThumb)) @unlink($rutaThumb);
+                }
                 $pdo->prepare("DELETE FROM documentos WHERE id = ?")->execute([$docId]);
                 registrarHistorial($pdo, 'Documentos', 'ELIMINAR', "Eliminó el documento {$doc['codigo_archivo']}.", $docId);
             }
-            header("Location: documentos.php?msg=eliminado"); exit;
+            header("Location: documentos.php?msg=eliminado");
+            exit;
         }
     } catch (Exception $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
-        die("Error procesando el documento: " . $e->getMessage());
+        die("Error procesando el documento: " . htmlspecialchars($e->getMessage()));
     }
 }
 
@@ -194,7 +209,9 @@ foreach ($documentos as $idx => $doc) {
 $tamanoMB = number_format($totalBytes / 1048576, 2);
 
 $tiposDoc = $pdo->query("SELECT * FROM cat_tipos_documentos ORDER BY clave ASC")->fetchAll();
-$listaEventos = $pdo->query("SELECT id, titulo, fecha FROM cronograma_eventos ORDER BY fecha DESC LIMIT 50")->fetchAll();
+$listaEventos = ($puedeCrear || $puedeEditar)
+    ? $pdo->query("SELECT id, titulo, fecha FROM cronograma_eventos ORDER BY fecha DESC LIMIT 50")->fetchAll()
+    : [];
 
 include '../Includes/header.php';
 include '../Includes/sidebar.php';
@@ -223,8 +240,8 @@ include '../Includes/sidebar.php';
         'vinculado'   => ['info', 'El documento fue asociado correctamente.'],
         'eliminado'   => ['danger', 'El documento fue eliminado.'],
         'err_archivo' => ['warning', 'Debe seleccionar un archivo válido.'],
-        'err_ext'     => ['danger', 'Ese tipo de archivo no está permitido.'],
-        'err_destino' => ['warning', 'Debes seleccionar a una persona o evento de la lista.']
+        'err_ext'     => ['danger', 'Archivo rechazado: extensión o formato no permitido.'],
+        'err_destino' => ['warning', 'Debes seleccionar a una persona o evento válido de la lista.']
     ];
     if (isset($msgs[$_GET['msg']])): $m = $msgs[$_GET['msg']]; ?>
         <div class="alert alert-<?= $m[0] ?> alert-dismissible fade show shadow-sm py-2">
@@ -276,7 +293,7 @@ include '../Includes/sidebar.php';
                 <select id="filtroTipoDoc" class="form-select border-0 shadow-sm">
                     <option value="todos">Todos los Tipos</option>
                     <?php foreach ($tiposDoc as $t): ?>
-                        <option value="<?= $t['clave'] ?>"><?= htmlspecialchars($t['nombre']) ?></option>
+                        <option value="<?= htmlspecialchars($t['clave']) ?>"><?= htmlspecialchars($t['nombre']) ?></option>
                     <?php endforeach; ?>
                 </select>
             </div>
@@ -314,7 +331,7 @@ include '../Includes/sidebar.php';
                         $vinculos = $enlacesPorDoc[$d['id']] ?? [];
                         $entidadesLista = implode(',', array_unique(array_column($vinculos, 'tabla_destino')));
                     ?>
-                    <tr class="fila-doc" data-tipo="<?= $d['clave'] ?>" data-entidad="<?= $entidadesLista ?>">
+                    <tr class="fila-doc" data-tipo="<?= htmlspecialchars($d['clave']) ?>" data-entidad="<?= htmlspecialchars($entidadesLista) ?>">
                         <td class="ps-4">
                             <div class="d-flex align-items-center">
                                 <?php if ($esImagen && file_exists($d['ruta_archivo'])): ?>
@@ -370,25 +387,26 @@ include '../Includes/sidebar.php';
                         </td>
                         <td class="text-center text-nowrap">
                             <?php if ($esImagen || $esPdf): ?>
-                                <button class="btn btn-sm btn-icon-theme text-info rounded-circle me-1" onclick="previsualizarArchivo('<?= $d['ruta_archivo'] ?>', '<?= htmlspecialchars($d['nombre_original'], ENT_QUOTES) ?>', '<?= $d['mime_type'] ?>')" title="Ver Documento">
+                                <button class="btn btn-sm btn-icon-theme text-info rounded-circle me-1" onclick='previsualizarArchivo(<?= htmlspecialchars(json_encode($d['ruta_archivo']), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode($d['nombre_original']), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode($d['mime_type']), ENT_QUOTES, 'UTF-8') ?>)' title="Ver Documento">
                                     <i class="bi bi-eye-fill"></i>
                                 </button>
                             <?php endif; ?>
-                            
-                            <a href="<?= $d['ruta_archivo'] ?>" download="<?= htmlspecialchars($d['nombre_original']) ?>" class="btn btn-sm btn-icon-theme text-primary rounded-circle me-1" title="Descargar">
+
+                            <a href="<?= htmlspecialchars($d['ruta_archivo']) ?>" download="<?= htmlspecialchars($d['nombre_original']) ?>" class="btn btn-sm btn-icon-theme text-primary rounded-circle me-1" title="Descargar">
                                 <i class="bi bi-download"></i>
                             </a>
 
                             <?php if ($puedeEditar): ?>
-                                <button class="btn btn-sm btn-icon-theme text-success rounded-circle me-1" onclick="abrirModalVincular(<?= $d['id'] ?>, '<?= htmlspecialchars($d['nombre_original'], ENT_QUOTES) ?>')" title="Asociar a otra persona o evento">
+                                <button class="btn btn-sm btn-icon-theme text-success rounded-circle me-1" onclick='abrirModalVincular(<?= (int)$d['id'] ?>, <?= htmlspecialchars(json_encode($d['nombre_original']), ENT_QUOTES, 'UTF-8') ?>)' title="Asociar a otra persona o evento">
                                     <i class="bi bi-link-45deg"></i>
                                 </button>
                             <?php endif; ?>
 
                             <?php if ($puedeEliminar): ?>
                                 <form action="" method="POST" class="d-inline" onsubmit="return confirm('¿Eliminar este archivo permanentemente?');">
+                                    <?= campoCSRF() ?>
                                     <input type="hidden" name="accion" value="eliminar_documento">
-                                    <input type="hidden" name="id" value="<?= $d['id'] ?>">
+                                    <input type="hidden" name="id" value="<?= (int)$d['id'] ?>">
                                     <button class="btn btn-sm btn-icon-theme text-danger rounded-circle" title="Eliminar"><i class="bi bi-trash"></i></button>
                                 </form>
                             <?php endif; ?>
@@ -420,6 +438,7 @@ include '../Includes/sidebar.php';
 </div>
 
 <!-- MODAL 1: SUBIR NUEVO DOCUMENTO -->
+<?php if ($puedeCrear): ?>
 <div class="modal fade" id="modalSubirDoc" tabindex="-1">
     <div class="modal-dialog modal-dialog-centered">
         <form action="" method="POST" enctype="multipart/form-data" class="modal-content border-0 shadow-lg w-100" id="formSubirDoc">
@@ -428,6 +447,7 @@ include '../Includes/sidebar.php';
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
             </div>
             <div class="modal-body bg-body-tertiary">
+                <?= campoCSRF() ?>
                 <input type="hidden" name="accion" value="subir_documento">
 
                 <div class="mb-3">
@@ -439,7 +459,7 @@ include '../Includes/sidebar.php';
                     <label class="form-label small fw-bold">2. Tipo de Documento</label>
                     <select name="tipo_documento_id" class="form-select shadow-sm" required>
                         <?php foreach ($tiposDoc as $t): ?>
-                            <option value="<?= $t['id'] ?>"><?= htmlspecialchars($t['nombre']) ?></option>
+                            <option value="<?= (int)$t['id'] ?>"><?= htmlspecialchars($t['nombre']) ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
@@ -462,14 +482,14 @@ include '../Includes/sidebar.php';
                     <label class="form-label small fw-bold text-warning-emphasis">Seleccionar Actividad:</label>
                     <select name="registro_id" id="sel_subir_evento" class="form-select border-warning" disabled>
                         <?php foreach ($listaEventos as $ev): ?>
-                            <option value="<?= $ev['id'] ?>"><?= date('d/m/Y', strtotime($ev['fecha'])) ?> - <?= htmlspecialchars($ev['titulo']) ?></option>
+                            <option value="<?= (int)$ev['id'] ?>"><?= date('d/m/Y', strtotime($ev['fecha'])) ?> - <?= htmlspecialchars($ev['titulo']) ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
 
                 <div class="mb-2">
                     <label class="form-label small fw-bold">Observaciones (Opcional)</label>
-                    <input type="text" name="notas" class="form-control form-control-sm" placeholder="Ej: Acta firmada por dirección...">
+                    <input type="text" name="notas" class="form-control form-control-sm" maxlength="255" placeholder="Ej: Acta firmada por dirección...">
                 </div>
             </div>
             <div class="modal-footer border-0 bg-body">
@@ -478,8 +498,10 @@ include '../Includes/sidebar.php';
         </form>
     </div>
 </div>
+<?php endif; ?>
 
 <!-- MODAL 2: ASOCIAR DOCUMENTO EXISTENTE -->
+<?php if ($puedeEditar): ?>
 <div class="modal fade" id="modalVincularExtra" tabindex="-1">
     <div class="modal-dialog modal-dialog-centered">
         <form action="" method="POST" class="modal-content border-0 shadow-lg w-100" id="formVincularExtra">
@@ -488,6 +510,7 @@ include '../Includes/sidebar.php';
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
             </div>
             <div class="modal-body bg-body-tertiary">
+                <?= campoCSRF() ?>
                 <input type="hidden" name="accion" value="vincular_extra">
                 <input type="hidden" name="documento_id" id="vinc_doc_id">
                 <p class="small fw-bold text-center text-success mb-3 text-truncate" id="vinc_doc_nombre"></p>
@@ -509,7 +532,7 @@ include '../Includes/sidebar.php';
                     <label class="form-label small fw-bold text-warning-emphasis">Actividad:</label>
                     <select name="registro_id" id="sel_vinc_evento" class="form-select border-warning" disabled>
                         <?php foreach ($listaEventos as $ev): ?>
-                            <option value="<?= $ev['id'] ?>"><?= date('d/m/Y', strtotime($ev['fecha'])) ?> - <?= htmlspecialchars($ev['titulo']) ?></option>
+                            <option value="<?= (int)$ev['id'] ?>"><?= date('d/m/Y', strtotime($ev['fecha'])) ?> - <?= htmlspecialchars($ev['titulo']) ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
@@ -520,6 +543,7 @@ include '../Includes/sidebar.php';
         </form>
     </div>
 </div>
+<?php endif; ?>
 
 <!-- MODAL 3: VISOR DE DOCUMENTOS -->
 <div class="modal fade" id="modalPrevisualizar" tabindex="-1">
@@ -537,7 +561,9 @@ include '../Includes/sidebar.php';
 
 <script>
 function toggleDestinoSubir() {
-    let val = document.getElementById('subir_destino').value;
+    let dest = document.getElementById('subir_destino');
+    if (!dest) return;
+    let val = dest.value;
     let divP = document.getElementById('div_subir_personal');
     let selP = document.getElementById('sel_subir_personal');
     let divE = document.getElementById('div_subir_evento');
@@ -551,7 +577,9 @@ function toggleDestinoSubir() {
 }
 
 function toggleDestinoVincular() {
-    let val = document.getElementById('vinc_destino').value;
+    let dest = document.getElementById('vinc_destino');
+    if (!dest) return;
+    let val = dest.value;
     let divP = document.getElementById('div_vinc_personal');
     let selP = document.getElementById('sel_vinc_personal');
     let divE = document.getElementById('div_vinc_evento');
@@ -578,6 +606,7 @@ document.getElementById('formVincularExtra')?.addEventListener('submit', functio
 });
 
 function abrirModalVincular(docId, docNombre) {
+    if (!document.getElementById('vinc_doc_id')) return;
     document.getElementById('vinc_doc_id').value = docId;
     document.getElementById('vinc_doc_nombre').innerText = docNombre;
     toggleDestinoVincular();
@@ -587,13 +616,25 @@ function abrirModalVincular(docId, docNombre) {
 function previsualizarArchivo(ruta, titulo, mime) {
     document.getElementById('prevTitulo').innerText = titulo;
     let cont = document.getElementById('prevContenedor');
+    cont.innerHTML = '';
     if (mime.startsWith('image/')) {
-        cont.innerHTML = `<img src="${ruta}" class="img-fluid rounded shadow" style="max-height: 80vh;">`;
+        const img = document.createElement('img');
+        img.src = ruta;
+        img.className = 'img-fluid rounded shadow';
+        img.style.maxHeight = '80vh';
+        img.alt = titulo;
+        cont.appendChild(img);
     } else if (mime === 'application/pdf') {
-        cont.innerHTML = `<iframe src="${ruta}" style="width: 100%; height: 80vh; border: none;"></iframe>`;
+        const iframe = document.createElement('iframe');
+        iframe.src = ruta;
+        iframe.style.width = '100%';
+        iframe.style.height = '80vh';
+        iframe.style.border = 'none';
+        cont.appendChild(iframe);
     }
     new bootstrap.Modal(document.getElementById('modalPrevisualizar')).show();
 }
+
 let docsPaginaActual = 1;
 
 function aplicarFiltrosDocs() {
@@ -669,8 +710,6 @@ document.getElementById('docsPorPagina')?.addEventListener('change', () => {
     docsPaginaActual = 1;
     renderizarPaginacionDocs();
 });
-document.addEventListener('DOMContentLoaded', () => { aplicarFiltrosDocs(); });
-
 document.getElementById('buscadorDocs').addEventListener('input', aplicarFiltrosDocs);
 document.getElementById('filtroTipoDoc').addEventListener('change', aplicarFiltrosDocs);
 document.getElementById('filtroEntidadDoc').addEventListener('change', aplicarFiltrosDocs);
@@ -678,7 +717,7 @@ document.getElementById('filtroEntidadDoc').addEventListener('change', aplicarFi
 document.addEventListener('DOMContentLoaded', () => {
     toggleDestinoSubir();
     toggleDestinoVincular();
-    if (document.getElementById('buscadorDocs').value.trim() !== '') aplicarFiltrosDocs();
+    aplicarFiltrosDocs();
 });
 </script>
 

@@ -1,15 +1,23 @@
 <?php
-session_start();
-require_once 'connection.php'; // Incluimos para poder registrar historial
+require_once 'connection.php';
 
-if(isset($_SESSION['admin_id'])) {
-    registrarHistorial($pdo, 'Autenticación', 'LOGIN', 'Cierre de sesión manual (Logout).');
-    
-    // Opcional: Eliminar token de sesiones_usuarios aquí
-    $pdo->prepare("DELETE FROM sesiones_usuarios WHERE token = ?")->execute([$_SESSION['session_token'] ?? '']);
+if (isset($_SESSION['admin_id'])) {
+    registrarHistorial($pdo, 'usuario', 'LOGIN', 'Cierre de sesión manual (Logout).', $_SESSION['admin_id']);
+
+    $token = $_SESSION['session_token'] ?? '';
+    if ($token !== '') {
+        $pdo->prepare("DELETE FROM sesiones_usuarios WHERE usuario_id = ? AND token = ?")
+            ->execute([$_SESSION['admin_id'], $token]);
+    }
 }
 
+$_SESSION = [];
+if (ini_get('session.use_cookies')) {
+    $params = session_get_cookie_params();
+    setcookie(session_name(), '', time() - 42000, $params['path'], $params['domain'], $params['secure'], $params['httponly']);
+}
 session_destroy();
+
 header("Location: ../index.php");
 exit;
 ?>

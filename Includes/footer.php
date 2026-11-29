@@ -1,8 +1,34 @@
+<?php
+$csrfTokenGlobal = function_exists('generarTokenCSRF') ? generarTokenCSRF() : '';
+$uidTour = $_SESSION['admin_id'] ?? 0;
+$tourPerms = [
+    'dashboard'      => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/dashboard.php', 'LEER') : false,
+    'personal1'      => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/personal.php?tipo=1', 'LEER') : false,
+    'personal1_edit' => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/personal.php?tipo=1', 'CREAR') : false,
+    'organigrama'    => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/organigrama.php', 'LEER') : false,
+    'org_crear'      => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/organigrama.php', 'CREAR') : false,
+    'org_exportar'   => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/organigrama.php', 'EXPORTAR') : false,
+    'calendario'     => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/calendario.php', 'LEER') : false,
+    'cal_crear'      => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/calendario.php', 'CREAR') : false,
+    'asistencias'    => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/asistencias.php', 'LEER') : false,
+    'asist_crear'    => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/asistencias.php', 'CREAR') : false,
+    'cronograma'     => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/cronograma.php', 'LEER') : false,
+    'cron_crear'     => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/cronograma.php', 'CREAR') : false,
+    'documentos'     => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/documentos.php', 'LEER') : false,
+    'docs_crear'     => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/documentos.php', 'CREAR') : false,
+    'historial'      => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/historial.php', 'LEER') : false,
+    'configuracion'  => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/configuracion.php', 'LEER') : false,
+    'cfg_crear'      => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/configuracion.php', 'CREAR') : false,
+    'cfg_exportar'   => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/PHP/exportar.php', 'EXPORTAR') : false,
+    'cfg_importar'   => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/PHP/importar.php', 'CREAR') : false
+];
+?>
 </div> <!-- Cierra el container-fluid -->
         </div> <!-- Cierra el page-content-wrapper -->
     </div> <!-- Cierra el wrapper principal -->
 
-    <!-- Carga de JS de Bootstrap Local -->
+    <!-- Token CSRF global y Carga de JS de Bootstrap Local -->
+    <script>window.CSRF_TOKEN = <?= json_encode($csrfTokenGlobal) ?>;</script>
     <script src="../CSS/bootstrap-5.3.8-dist/js/bootstrap.bundle.min.js"></script>
     <script src="../JS/script.js?v=<?= time() ?>"></script>
 
@@ -18,7 +44,7 @@
                     </div>
                     <h3 class="fw-bold mb-1">Portal RRHH Urdaneta</h3>
                     <p class="text-primary fw-bold small mb-3">U.E.N Luis Urdaneta</p>
-                    <p class="text-muted small mb-4">¿Es tu primera vez administrando el sistema? Realiza el <strong>Tour Maestro Interactivo</strong> que recorrerá en vivo cada página, pestaña y formulario del portal explicándote cómo usarlos.</p>
+                    <p class="text-muted small mb-4">¿Es tu primera vez administrando el sistema? Realiza el <strong>Tour Maestro Interactivo</strong> que recorrerá en vivo cada página, pestaña y formulario disponible para tu rol explicándote cómo usarlos.</p>
                     <div class="d-grid gap-2">
                         <button type="button" class="btn btn-primary rounded-pill fw-bold py-2 shadow-sm" onclick="iniciarRecorridoGuiado()">
                             <i class="bi bi-compass-fill me-1"></i> Iniciar Tour Maestro Completo
@@ -276,14 +302,15 @@
             });
         }
 
-        // 7. Lanzar bienvenida o continuar Tour Maestro si está activo entre páginas
+        // 7. Lanzar bienvenida o continuar Tour Maestro filtrado por permisos RBAC
         if (localStorage.getItem('tour_activo') === 'true') {
             setTimeout(() => {
-                pasoActual = parseInt(localStorage.getItem('tour_paso') || '0', 10);
+                if (pasosTutorial.length === 0) { finalizarTutorial(); return; }
+                pasoActual = Math.min(parseInt(localStorage.getItem('tour_paso') || '0', 10), pasosTutorial.length - 1);
                 document.getElementById('tour-card')?.classList.remove('d-none');
                 mostrarPasoTutorial();
             }, 380);
-        } else if (!localStorage.getItem('tutorial_realizado')) {
+        } else if (!localStorage.getItem('tutorial_realizado') && pasosTutorial.length > 0) {
             setTimeout(() => {
                 let modalDom = document.getElementById('modalBienvenidaTutorial');
                 if (modalDom && typeof bootstrap !== 'undefined') new bootstrap.Modal(modalDom).show();
@@ -426,11 +453,14 @@
     }
 
     // ========================================================
-    // TOUR MAESTRO INTERACTIVO (MULTI-PÁGINA, PESTAÑAS Y MODALES)
+    // TOUR MAESTRO INTERACTIVO (FILTRADO POR PERMISOS RBAC)
     // ========================================================
+    const TOUR_PERMS = <?= json_encode($tourPerms) ?>;
     let pasoActual = 0;
-    const pasosTutorial = [
+
+    const pasosTutorialCatalogo = [
         {
+            reqPerm: 'dashboard',
             loc: 'Dashboard',
             pagina: 'dashboard.php',
             url: 'dashboard.php',
@@ -440,15 +470,17 @@
             accion: 'cerrar_modales'
         },
         {
+            reqPerm: 'dashboard',
             loc: 'Navbar · Búsqueda',
             pagina: 'dashboard.php',
             url: 'dashboard.php',
             titulo: 'Búsqueda Avanzada Global (Ctrl+K)',
-            desc: 'Desde cualquier página puedes buscar cédulas, nombres, archivos, horarios o eventos. Usa el selector de tabla para desplegar filtros específicos por módulo.',
+            desc: 'Desde cualquier página puedes buscar cédulas, nombres, archivos, horarios o eventos autorizados para tu rol. Usa el selector de tabla para desplegar filtros específicos.',
             selector: '#modalBusquedaAvanzada .modal-content',
             accion: 'abrir_buscador'
         },
         {
+            reqPerm: 'personal1',
             loc: 'Personal',
             pagina: 'personal.php',
             query: 'tipo=1',
@@ -459,6 +491,7 @@
             accion: 'cerrar_modales'
         },
         {
+            reqPerm: 'personal1_edit',
             loc: 'Personal · Modal',
             pagina: 'personal.php',
             query: 'tipo=1',
@@ -469,6 +502,7 @@
             accion: 'abrir_modal_personal'
         },
         {
+            reqPerm: 'personal1_edit',
             loc: 'Personal · Ficha MPPE',
             pagina: 'personal.php',
             query: 'tipo=1',
@@ -479,6 +513,7 @@
             accion: 'expandir_personal_vincular_mppe'
         },
         {
+            reqPerm: 'organigrama',
             loc: 'Organigrama',
             pagina: 'organigrama.php',
             url: 'organigrama.php',
@@ -488,6 +523,7 @@
             accion: 'cerrar_modales'
         },
         {
+            reqPerm: 'org_crear',
             loc: 'Organigrama · Modal',
             pagina: 'organigrama.php',
             url: 'organigrama.php',
@@ -497,6 +533,7 @@
             accion: 'abrir_modal_org_agregar'
         },
         {
+            reqPerm: 'org_exportar',
             loc: 'Organigrama · Exportar',
             pagina: 'organigrama.php',
             url: 'organigrama.php',
@@ -506,6 +543,7 @@
             accion: 'abrir_modal_org_exportar'
         },
         {
+            reqPerm: 'calendario',
             loc: 'Calendario Laboral',
             pagina: 'calendario.php',
             url: 'calendario.php',
@@ -515,6 +553,7 @@
             accion: 'cerrar_modales'
         },
         {
+            reqPerm: 'cal_crear',
             loc: 'Calendario · Modal',
             pagina: 'calendario.php',
             url: 'calendario.php',
@@ -524,15 +563,17 @@
             accion: 'abrir_modal:#modalTurno'
         },
         {
+            reqPerm: 'asistencias',
             loc: 'Asistencias',
             pagina: 'asistencias.php',
             url: 'asistencias.php',
-            titulo: 'Registro Rápido por Cédula y Cierre Diario',
-            desc: 'Escribe una cédula y presiona Enter: la 1.ª vez marca Entrada (Presente) y la 2.ª marca Salida. Al terminar el día (18:00 / 23:59), los que no asistieron quedan Ausentes automáticamente.',
+            titulo: 'Control de Asistencias y Cierre Diario',
+            desc: 'Consulta y registra asistencias del día. La barra rápida marca Entrada (Presente) la 1.ª vez y Salida la 2.ª vez; al terminar la jornada, las inasistencias se cierran automáticamente.',
             selector: 'input[name="cedula_rapida"]',
             accion: 'cerrar_modales'
         },
         {
+            reqPerm: 'asist_crear',
             loc: 'Asistencias · Modal',
             pagina: 'asistencias.php',
             url: 'asistencias.php',
@@ -542,6 +583,7 @@
             accion: 'abrir_modal:#modalRegistro'
         },
         {
+            reqPerm: 'cronograma',
             loc: 'Cronograma',
             pagina: 'cronograma.php',
             url: 'cronograma.php',
@@ -551,6 +593,7 @@
             accion: 'cerrar_modales'
         },
         {
+            reqPerm: 'cron_crear',
             loc: 'Cronograma · Modal',
             pagina: 'cronograma.php',
             url: 'cronograma.php',
@@ -560,15 +603,17 @@
             accion: 'abrir_modal:#modalRegistro'
         },
         {
+            reqPerm: 'documentos',
             loc: 'Archivo Digital',
             pagina: 'documentos.php',
             url: 'documentos.php',
             titulo: 'Repositorio Documental (SHA-256)',
-            desc: 'Almacena documentos independientes o vinculados a múltiples personas/eventos. Verifica automáticamente su firma SHA-256 (Íntegro) y permite previsualizar imágenes y PDFs.',
+            desc: 'Almacena documentos independientes o vinculados a múltiples personas/eventos. Verifica automáticamente su firma SHA-256 (Verificado) y permite previsualizar imágenes y PDFs.',
             selector: '#tablaDocumentos',
             accion: 'cerrar_modales'
         },
         {
+            reqPerm: 'docs_crear',
             loc: 'Archivo · Subir',
             pagina: 'documentos.php',
             url: 'documentos.php',
@@ -578,6 +623,7 @@
             accion: 'abrir_modal:#modalSubirDoc'
         },
         {
+            reqPerm: 'historial',
             loc: 'Auditoría',
             pagina: 'historial.php',
             url: 'historial.php',
@@ -587,6 +633,7 @@
             accion: 'cerrar_modales'
         },
         {
+            reqPerm: 'configuracion',
             loc: 'Config · Apariencia',
             pagina: 'configuracion.php',
             url: 'configuracion.php',
@@ -596,6 +643,7 @@
             accion: 'abrir_tab:#apariencia'
         },
         {
+            reqPerm: 'cfg_crear',
             loc: 'Config · Cargos',
             pagina: 'configuracion.php',
             url: 'configuracion.php',
@@ -605,6 +653,7 @@
             accion: 'abrir_tab_y_modal:#cargos|#modalCrearCargo'
         },
         {
+            reqPerm: 'cfg_exportar',
             loc: 'Config · Exportar',
             pagina: 'configuracion.php',
             url: 'configuracion.php',
@@ -614,6 +663,7 @@
             accion: 'abrir_tab:#exportar'
         },
         {
+            reqPerm: 'cfg_importar',
             loc: 'Config · Importar',
             pagina: 'configuracion.php',
             url: 'configuracion.php',
@@ -623,6 +673,7 @@
             accion: 'abrir_tab:#importar'
         },
         {
+            reqPerm: 'configuracion',
             loc: 'Config · Atajos',
             pagina: 'configuracion.php',
             url: 'configuracion.php',
@@ -632,15 +683,18 @@
             accion: 'abrir_tab:#atajos'
         },
         {
+            reqPerm: 'configuracion',
             loc: 'Config · Manual',
             pagina: 'configuracion.php',
             url: 'configuracion.php',
             titulo: 'Pestaña Tutorial y Manual Completo',
-            desc: 'Aquí concluye el tour. Siempre podrás consultar este manual de 11 capítulos, imprimirlo en PDF para documentación o volver a lanzar este recorrido guiado.',
+            desc: 'Aquí concluye el tour. Siempre podrás consultar este manual de 10 capítulos, imprimirlo en PDF para documentación o volver a lanzar este recorrido guiado.',
             selector: '#tutorial',
             accion: 'abrir_tab:#tutorial'
         }
     ];
+
+    const pasosTutorial = pasosTutorialCatalogo.filter(p => !p.reqPerm || !!TOUR_PERMS[p.reqPerm]);
 
     function estaEnPaginaPaso(paso) {
         const rutaOk = window.location.pathname.endsWith('/' + paso.pagina);
@@ -710,6 +764,7 @@
 
     function iniciarRecorridoGuiado() {
         bootstrap.Modal.getInstance(document.getElementById('modalBienvenidaTutorial'))?.hide();
+        if (pasosTutorial.length === 0) return;
         pasoActual = 0;
         localStorage.setItem('tour_activo', 'true');
         localStorage.setItem('tour_paso', '0');
@@ -990,10 +1045,9 @@
             renderizarTablaAtajos();
         }
     }
-   
-</script>
+    </script>
 
-<!-- AVISO FLOTANTE DE BORRADOR GUARDADO -->
+    <!-- AVISO FLOTANTE DE BORRADOR GUARDADO -->
     <div id="qol-draft-toast" class="card shadow-lg border-0 border-start border-4 border-warning position-fixed d-none" style="bottom: 22px; right: 22px; z-index: 1085; max-width: 340px;">
         <div class="card-body p-3 d-flex align-items-center justify-content-between gap-2">
             <div class="overflow-hidden">
@@ -1019,13 +1073,9 @@
     // =========================================================================
     document.addEventListener("DOMContentLoaded", () => {
 
-        // ---------------------------------------------------------------------
-        // 1. MEMORIA DE PESTAÑAS ACTIVAS (CONFIGURACIÓN, MANUAL, ETC.)
-        // ---------------------------------------------------------------------
         const rutaActual = window.location.pathname + window.location.search;
         const tabStorageKey = 'qol_tab_activa::' + window.location.pathname;
 
-        // Restaurar pestaña si no hay hash explícito en la URL ni tour activo
         if (!window.location.hash && localStorage.getItem('tour_activo') !== 'true') {
             const tabGuardada = localStorage.getItem(tabStorageKey);
             if (tabGuardada) {
@@ -1036,12 +1086,10 @@
             }
         }
 
-        // Guardar pestaña cada vez que el usuario cambie de pestaña
         document.querySelectorAll('[data-bs-toggle="pill"], [data-bs-toggle="tab"]').forEach(btn => {
             btn.addEventListener('shown.bs.tab', (e) => {
                 const target = e.target.getAttribute('data-bs-target');
                 if (!target) return;
-                // Guardar pestañas principales y capítulos del manual por separado
                 if (target.startsWith('#man-sec-')) {
                     localStorage.setItem('qol_manual_capitulo', target);
                 } else {
@@ -1050,7 +1098,6 @@
             });
         });
 
-        // Restaurar capítulo del manual si existía
         const capGuardado = localStorage.getItem('qol_manual_capitulo');
         if (capGuardado) {
             const btnCap = document.querySelector(`[data-bs-target="${capGuardado}"]`);
@@ -1059,9 +1106,6 @@
             }
         }
 
-        // ---------------------------------------------------------------------
-        // 2. SISTEMA DE BORRADORES AUTOMÁTICOS PARA FORMULARIOS EN MODALES
-        // ---------------------------------------------------------------------
         const DRAFT_KEY = 'qol_borrador_global_v1';
         const MODALES_EXCLUIDOS = ['modalBusquedaAvanzada', 'modalBienvenidaTutorial', 'modalPrevisualizar', 'modalElegirTipoPersonal', 'modalOpcionesNodo', 'modalVerDetalles', 'modalBulkMove', 'modalModoPortable', 'modalSolicitudPortable'];
 
@@ -1083,6 +1127,7 @@
             const datos = {};
             form.querySelectorAll('input, select, textarea').forEach(el => {
                 if (['file', 'password', 'submit', 'button', 'reset'].includes(el.type)) return;
+                if (el.name === 'csrf_token') return;
                 const key = el.name || (el.id ? '#id:' + el.id : '');
                 if (!key) return;
 
@@ -1117,9 +1162,9 @@
                 }
             };
 
-            // Pasada 1: campos principales y selectores padre (ej: select_tipo en asistencias)
             form.querySelectorAll('input, select, textarea').forEach(el => {
                 if (['file', 'password', 'submit', 'button', 'reset'].includes(el.type)) return;
+                if (el.name === 'csrf_token') return;
                 const key = el.name || (el.id ? '#id:' + el.id : '');
                 if (!key || datos[key] === undefined) return;
                 asignarValor(el, datos[key]);
@@ -1128,7 +1173,6 @@
                 }
             });
 
-            // Pasada 2: selects dependientes que se habilitan tras el onchange (ej: select_persona)
             setTimeout(() => {
                 form.querySelectorAll('select').forEach(el => {
                     const key = el.name || (el.id ? '#id:' + el.id : '');
@@ -1137,7 +1181,6 @@
                 });
             }, 60);
 
-            // Si en Personal había datos dentro de la Ficha MPPE colapsada, expandirla
             const colMppe = form.querySelector('#datosMiscelaneos');
             if (colMppe && typeof bootstrap !== 'undefined') {
                 const tieneExtras = ['cargo_nominal', 'dependencia', 'direccion_habitacion', 'banco_nomina'].some(k => datos[k] && String(datos[k]).trim() !== '');
@@ -1181,7 +1224,6 @@
                 return;
             }
 
-            // Ocultar el aviso si ese mismo modal está abierto justo ahora en pantalla
             const modalMismo = document.getElementById(b.modalId);
             if (b.url === rutaActual && modalMismo && modalMismo.classList.contains('show')) {
                 toast.classList.add('d-none');
@@ -1218,7 +1260,6 @@
             limpiarBorradorGlobal();
         });
 
-        // Registrar listeners en todos los modales con formulario de la página
         document.querySelectorAll('.modal').forEach(modalEl => {
             const modalId = modalEl.id;
             if (!modalId || MODALES_EXCLUIDOS.includes(modalId)) return;
@@ -1237,21 +1278,19 @@
                 });
             };
 
-            // Detectar escritura o cambio real del usuario
             form.addEventListener('input', (e) => {
                 if (!modalEl.contains(e.target) && form !== modalEl.querySelector('form')) return;
-                if (['file', 'password'].includes(e.target.type)) return;
+                if (['file', 'password'].includes(e.target.type) || e.target.name === 'csrf_token') return;
                 modalEl.dataset.userEdited = '1';
                 guardarAhora();
             });
             form.addEventListener('change', (e) => {
                 if (!modalEl.contains(e.target) && form !== modalEl.querySelector('form')) return;
-                if (['file', 'password'].includes(e.target.type)) return;
+                if (['file', 'password'].includes(e.target.type) || e.target.name === 'csrf_token') return;
                 modalEl.dataset.userEdited = '1';
                 guardarAhora();
             });
 
-            // Si hace clic en "X" o "Cancelar", descartar el borrador explícitamente
             modalEl.querySelectorAll('.btn-close, [data-bs-dismiss="modal"]').forEach(btnCerrar => {
                 btnCerrar.addEventListener('click', () => {
                     const b = leerBorradorGlobal();
@@ -1263,23 +1302,20 @@
                 });
             });
 
-            // Si envía el formulario (Guardar), limpiar el borrador
             form.addEventListener('submit', () => {
                 limpiarBorradorGlobal();
             });
 
-            // Al abrir el modal en modo "crear", restaurar borrador automáticamente si corresponde
             modalEl.addEventListener('shown.bs.modal', () => {
                 actualizarToastBorrador();
                 const b = leerBorradorGlobal();
                 if (!b || b.url !== rutaActual || b.modalId !== modalId) return;
 
                 const accionInput = form.querySelector('input[name="accion"]');
-                const esAccionCrear = !accionInput || accionInput.value === 'crear' || accionInput.value === 'subir_documento' || accionInput.value === 'crear_cargo';
+                const esAccionCrear = !accionInput || ['crear', 'subir_documento', 'crear_cargo', 'crear_usuario', 'crear_rol'].includes(accionInput.value);
                 const bAccion = b.datos?.accion || '';
 
-                // Restaurar si ambos son crear, o si está editando exactamente el mismo ID
-                if (esAccionCrear && (!bAccion || bAccion === 'crear' || bAccion === 'subir_documento' || bAccion === 'crear_cargo')) {
+                if (esAccionCrear && (!bAccion || ['crear', 'subir_documento', 'crear_cargo', 'crear_usuario', 'crear_rol'].includes(bAccion))) {
                     setTimeout(() => {
                         aplicarDatosFormulario(form, b.datos);
                         mostrarBannerDentroModal(modalEl);
@@ -1292,7 +1328,6 @@
             });
         });
 
-        // Si venimos de hacer clic en "Continuar" desde otra página (?qol_restore=1)
         const paramsQol = new URLSearchParams(window.location.search);
         if (paramsQol.get('qol_restore') === '1') {
             paramsQol.delete('qol_restore');

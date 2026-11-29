@@ -1,33 +1,67 @@
 <?php
-session_start();
 require_once 'connection.php';
 
-$usuario = trim($_POST['usuario'] ?? '');
-$password = $_POST['password'] ?? '';
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header("Location: ../index.php");
+    exit;
+}
 
-$stmt = $pdo->prepare("SELECT id, username, password_hash, rol_id, estado FROM usuarios_sistema WHERE username = ?");
-$stmt->execute([$usuario]);
+exigirOrigenLocal();
+
+$credencial = trim($_POST['usuario'] ?? '');
+$password   = $_POST['password'] ?? '';
+
+if ($credencial === '' || $password === '') {
+    header("Location: ../index.php?error=1");
+    exit;
+}
+
+$stmt = $pdo->prepare("
+    SELECT u.id, u.nombre, u.email, u.password_hash, u.activo, ur.rol_id, r.nombre_rol
+    FROM usuario u
+    LEFT JOIN r_usuario_rol ur ON u.id = ur.usuario_id
+    LEFT JOIN rol r ON ur.rol_id = r.id
+    WHERE u.nombre = ? OR u.email = ?
+    LIMIT 1
+");
+$stmt->execute([$credencial, $credencial]);
 $user = $stmt->fetch();
 
-if ($user && password_verify($password, $user['password_hash']) && $user['estado'] === 'Activo') {
-    $_SESSION['admin_id'] = $user['id'];
-    $_SESSION['admin_user'] = $user['username'];
-    $_SESSION['rol_id'] = $user['rol_id'];
-    
+if ($user && password_verify($password, $user['password_hash']) && (int)$user['activo'] === 1) {
+    session_regenerate_id(true);
+
+    $_SESSION = [];
+    $_SESSION['admin_id']      = (int)$user['id'];
+    $_SESSION['admin_user']    = $user['nombre'];
+    $_SESSION['rol_id']        = (int)($user['rol_id'] ?? 1);
+    $_SESSION['rol_nombre']    = $user['nombre_rol'] ?? 'Sin Rol';
+    $_SESSION['csrf_token']    = bin2hex(random_bytes(32));
+
     $token = bin2hex(random_bytes(32));
     $ip = $_SERVER['REMOTE_ADDR'] ?? '';
-    $agente = $_SERVER['HTTP_USER_AGENT'] ?? '';
-    
-    $pdo->prepare("INSERT INTO sesiones_usuarios (usuario_id, token, ip_direccion, dispositivo_agente) VALUES (?, ?, ?, ?)")
+    $agente = substr($_SERVER['HTTP_USER_AGENT'] ?? '', 0, 500);
+
+    // Depurar sesiones expiradas del usuario antes de registrar la nueva
+    $pdo->prepare("DELETE FROM sesiones_usuarios WHERE usuario_id = ? AND fecha_expiracion IS NOT NULL AND fecha_expiracion <= NOW()")
+        ->execute([$user['id']]);
+
+    $pdo->prepare("INSERT INTO sesiones_usuarios (usuario_id, token, ip_direccion, dispositivo_agente, fecha_expiracion) VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 4 HOUR))")
         ->execute([$user['id'], $token, $ip, $agente]);
     $_SESSION['session_token'] = $token;
 
-    $pdo->prepare("UPDATE usuarios_sistema SET ultimo_login = NOW() WHERE id = ?")->execute([$user['id']]);
-    registrarHistorial($pdo, 'Autenticación', 'LOGIN', 'Inicio de sesión exitoso en el sistema.');
+    registrarHistorial($pdo, 'usuario', 'LOGIN', "Inicio de sesión exitoso ({$user['nombre']} - {$_SESSION['rol_nombre']}).", $user['id']);
 
     header("Location: ../Pages/dashboard.php");
     exit;
 } else {
+    $motivo = ($user && (int)$user['activo'] !== 1) ? 'cuenta bloqueada' : 'credenciales inválidas';
+    $pdo->prepare("INSERT INTO auditoria_logs (usuario_id, accion, tabla_afectada, registro_id, detalle) VALUES (?, 'LOGIN', 'usuario', ?, ?)")
+        ->execute([
+            $user['id'] ?? null,
+            $user['id'] ?? null,
+            substr("Intento de acceso fallido para '$credencial' ($motivo).", 0, 255)
+        ]);
+
     header("Location: ../index.php?error=1");
     exit;
 }

@@ -1,33 +1,92 @@
 <?php
 require_once '../PHP/connection.php';
 
+exigirAccesoVista($pdo, '/Pages/organigrama.php', 'LEER');
+$uid = $_SESSION['admin_id'] ?? 0;
+
+$puedeCrear    = tienePermisoVista($pdo, $uid, '/Pages/organigrama.php', 'CREAR');
+$puedeEditar   = tienePermisoVista($pdo, $uid, '/Pages/organigrama.php', 'EDITAR');
+$puedeEliminar = tienePermisoVista($pdo, $uid, '/Pages/organigrama.php', 'ELIMINAR');
+$puedeExportar = tienePermisoVista($pdo, $uid, '/Pages/organigrama.php', 'EXPORTAR');
+$puedeGuardar  = ($puedeCrear || $puedeEditar || $puedeEliminar);
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nodos'])) {
-    ob_clean();
+    if (ob_get_level() > 0) ob_clean();
     header('Content-Type: application/json; charset=utf-8');
+
+    exigirOrigenLocal(true);
+    exigirCSRF(true);
+
+    if (!$puedeGuardar) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Acceso denegado (HTTP 403): Tu rol no tiene permisos para modificar el organigrama.']);
+        exit;
+    }
+
     try {
         $nodos = json_decode($_POST['nodos'], true);
-        if (!is_array($nodos)) throw new Exception("Formato de nodos inválido.");
-        
-        $pdo->beginTransaction();
-        $pdo->exec("DELETE FROM organigrama_jerarquia"); 
-        
-        if (count($nodos) > 0) {
-            $stmtCheck = $pdo->query("SELECT id FROM personal");
-            $personalExistente = array_flip($stmtCheck->fetchAll(PDO::FETCH_COLUMN, 0));
-            $stmt = $pdo->prepare("INSERT INTO organigrama_jerarquia (personal_id, jefe_id) VALUES (?, ?)");
-            
-            $guardados = 0;
-            foreach ($nodos as $n) {
-                $emp_id = intval($n['id'] ?? 0);
-                $jefe_id = (!empty($n['pid'])) ? intval($n['pid']) : null;
-                if (isset($personalExistente[$emp_id])) {
-                    if ($jefe_id !== null && !isset($personalExistente[$jefe_id])) $jefe_id = null;
-                    if ($emp_id === $jefe_id) $jefe_id = null;
-                    $stmt->execute([$emp_id, $jefe_id]);
-                    $guardados++;
+        if (json_last_error() !== JSON_ERROR_NONE || !is_array($nodos)) {
+            throw new Exception("Formato de nodos inválido.");
+        }
+
+        $personalExistente = array_flip($pdo->query("SELECT id FROM personal")->fetchAll(PDO::FETCH_COLUMN, 0));
+        $actuales = [];
+        foreach ($pdo->query("SELECT personal_id, jefe_id FROM organigrama_jerarquia")->fetchAll(PDO::FETCH_ASSOC) as $rowA) {
+            $actuales[(int)$rowA['personal_id']] = $rowA['jefe_id'] !== null ? (int)$rowA['jefe_id'] : null;
+        }
+
+        // Normalizar árbol entrante
+        $nuevos = [];
+        foreach ($nodos as $n) {
+            if (!is_array($n)) continue;
+            $emp_id = intval($n['id'] ?? 0);
+            $jefe_id = (!empty($n['pid'])) ? intval($n['pid']) : null;
+            if ($emp_id > 0 && isset($personalExistente[$emp_id])) {
+                if ($jefe_id !== null && (!isset($personalExistente[$jefe_id]) || $jefe_id === $emp_id)) {
+                    $jefe_id = null;
                 }
+                $nuevos[$emp_id] = $jefe_id;
             }
         }
+
+        // Validación RBAC granular por tipo de operación sobre el árbol
+        $agregados   = array_diff_key($nuevos, $actuales);
+        $eliminados  = array_diff_key($actuales, $nuevos);
+        $modificados = [];
+        foreach ($nuevos as $empId => $jefeNuevo) {
+            if (array_key_exists($empId, $actuales) && $actuales[$empId] !== $jefeNuevo) {
+                $modificados[$empId] = $jefeNuevo;
+            }
+        }
+
+        if (!empty($agregados) && !$puedeCrear) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Acceso denegado (HTTP 403): No tienes permiso para agregar personal al organigrama.']);
+            exit;
+        }
+        if (!empty($eliminados) && !$puedeEliminar) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Acceso denegado (HTTP 403): No tienes permiso para quitar personal del organigrama.']);
+            exit;
+        }
+        if (!empty($modificados) && !$puedeEditar) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Acceso denegado (HTTP 403): No tienes permiso para reasignar jerarquías en el organigrama.']);
+            exit;
+        }
+
+        $pdo->beginTransaction();
+        $pdo->exec("DELETE FROM organigrama_jerarquia");
+
+        $guardados = 0;
+        if (count($nuevos) > 0) {
+            $stmt = $pdo->prepare("INSERT INTO organigrama_jerarquia (personal_id, jefe_id) VALUES (?, ?)");
+            foreach ($nuevos as $emp_id => $jefe_id) {
+                $stmt->execute([$emp_id, $jefe_id]);
+                $guardados++;
+            }
+        }
+
         $pdo->commit();
         registrarHistorial($pdo, 'Organigrama', 'ACTUALIZAR', "Jerarquía guardada ($guardados trabajadores).");
         echo json_encode(['success' => true, 'total' => $guardados]);
@@ -55,38 +114,47 @@ $queryArbol = $pdo->query("
     LEFT JOIN cat_bancos cb ON pda.banco_id = cb.id
 ")->fetchAll(PDO::FETCH_ASSOC);
 
+$permEditPorTipo = [
+    1 => tienePermisoVista($pdo, $uid, '/Pages/personal.php?tipo=1', 'EDITAR'),
+    2 => tienePermisoVista($pdo, $uid, '/Pages/personal.php?tipo=2', 'EDITAR'),
+    3 => tienePermisoVista($pdo, $uid, '/Pages/personal.php?tipo=3', 'EDITAR')
+];
+
 $data_tree = [];
 foreach ($queryArbol as $row) {
-    $iniciales = mb_strtoupper(mb_substr($row['nombres'], 0, 1, 'UTF-8') . mb_substr($row['apellidos'], 0, 1, 'UTF-8'), 'UTF-8');
+    $rawIni = mb_strtoupper(mb_substr($row['nombres'], 0, 1, 'UTF-8') . mb_substr($row['apellidos'], 0, 1, 'UTF-8'), 'UTF-8');
+    $iniciales = preg_replace('/[^A-Z0-9ÁÉÍÓÚÜÑ]/u', '', $rawIni) ?: 'LU';
     $color = '0d6efd'; $textoColor = 'ffffff';
     if ($row['tipo_personal_id'] == 2) $color = '198754';
     if ($row['tipo_personal_id'] == 3) { $color = 'ffc107'; $textoColor = '000000'; }
     
-    $svgAvatar = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' fill='%23$color'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23$textoColor' font-size='40' font-family='Arial' font-weight='bold'>$iniciales</text></svg>";
+    $svgAvatar = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' fill='%23$color'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23$textoColor' font-size='40' font-family='Arial' font-weight='bold'>" . rawurlencode($iniciales) . "</text></svg>";
     $img = !empty($row['foto']) ? obtenerRutaMiniatura($row['foto']) : $svgAvatar;
-    
+    $tPers = (int)($row['tipo_personal_id'] ?: 1);
+
     $data_tree[] = [
         'id' => (int)$row['id'],
         'pid' => $row['pid'] ? (int)$row['pid'] : null,
-        'name' => htmlspecialchars($row['apellidos'] . ', ' . $row['nombres'], ENT_QUOTES, 'UTF-8'),
-        'title' => htmlspecialchars($row['cargo'] ?? 'Sin cargo', ENT_QUOTES, 'UTF-8'),
+        'name' => $row['apellidos'] . ', ' . $row['nombres'],
+        'title' => $row['cargo'] ?? 'Sin cargo',
         'img' => $img,
-        'tipo_personal' => $row['tipo_personal_id'],
+        'tipo_personal' => $tPers,
+        'can_edit_crud' => $permEditPorTipo[$tPers] ?? false,
         'cedula' => 'V-' . $row['cedula'],
-        'telefono' => htmlspecialchars($row['telefono'] ?? 'S/R', ENT_QUOTES, 'UTF-8'),
-        'correo' => htmlspecialchars($row['correo_electronico'] ?? 'S/R', ENT_QUOTES, 'UTF-8'),
+        'telefono' => $row['telefono'] ?? 'S/R',
+        'correo' => $row['correo_electronico'] ?? 'S/R',
         'ingreso' => date('d/m/Y', strtotime($row['fecha_ingreso'])),
         'estado' => $row['estado_laboral'],
-        'estado_civil' => htmlspecialchars($row['estado_civil'] ?? 'S/R', ENT_QUOTES, 'UTF-8'),
-        'nivel_academico' => htmlspecialchars($row['nivel_academico'] ?? 'S/R', ENT_QUOTES, 'UTF-8'),
-        'tipo_sangre' => htmlspecialchars($row['tipo_sangre'] ?? 'S/R', ENT_QUOTES, 'UTF-8'),
-        'banco' => htmlspecialchars($row['banco_nomina'] ?? 'S/R', ENT_QUOTES, 'UTF-8'),
-        'direccion' => htmlspecialchars($row['direccion_habitacion'] ?? 'S/R', ENT_QUOTES, 'UTF-8')
+        'estado_civil' => $row['estado_civil'] ?? 'S/R',
+        'nivel_academico' => $row['nivel_academico'] ?? 'S/R',
+        'tipo_sangre' => $row['tipo_sangre'] ?? 'S/R',
+        'banco' => $row['banco_nomina'] ?? 'S/R',
+        'direccion' => $row['direccion_habitacion'] ?? 'S/R'
     ];
 }
 $jerarquia_actual = json_encode($data_tree, JSON_UNESCAPED_UNICODE);
 
-$empleados = $pdo->query("
+$empleados = $puedeCrear ? $pdo->query("
     SELECT p.id, p.nombres, p.apellidos, c.nombre as cargo, c.tipo_personal_id,
            p.cedula, p.fecha_ingreso, p.estado_laboral,
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Teléfono Personal' LIMIT 1) as telefono,
@@ -97,7 +165,7 @@ $empleados = $pdo->query("
     JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id 
     WHERE p.estado_laboral = 'Activo'
     ORDER BY p.apellidos ASC
-")->fetchAll(PDO::FETCH_ASSOC);
+")->fetchAll(PDO::FETCH_ASSOC) : [];
 $personal_json = json_encode($empleados, JSON_UNESCAPED_UNICODE);
 
 include '../Includes/header.php'; 
@@ -140,16 +208,27 @@ include '../Includes/sidebar.php';
     .pulse-warning { animation: pulse-red 1.5s infinite; }
 </style>
 
-<div class="d-flex justify-content-between align-items-center mb-4">
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
     <div>
         <h2 class="fw-bold mb-0"><i class="bi bi-diagram-3 me-2 text-primary"></i> Organigrama Institucional</h2>
         <p class="text-muted small mb-0">Rueda del ratón para Zoom. Arrastre para mover. Clic en empleado para opciones.</p>
     </div>
-    <div class="d-flex gap-2 align-items-center">
+    <div class="d-flex flex-wrap gap-2 align-items-center">
+        <?php if ($puedeEliminar): ?>
         <button class="btn btn-outline-danger rounded-pill fw-bold shadow-sm" onclick="vaciarArbol()" title="Vaciar organigrama"><i class="bi bi-trash"></i></button>
-        <button class="btn btn-outline-secondary rounded-pill fw-bold shadow-sm" onclick="abrirModalExportacion()"><i class="bi bi-sliders me-1"></i> Vista y Exportar</button>
+        <?php endif; ?>
+
+        <button class="btn btn-outline-secondary rounded-pill fw-bold shadow-sm" onclick="abrirModalExportacion()">
+            <i class="bi bi-sliders me-1"></i> <?= $puedeExportar ? 'Vista y Exportar' : 'Vista' ?>
+        </button>
+
+        <?php if ($puedeCrear): ?>
         <button class="btn btn-success shadow-sm rounded-pill px-4 fw-bold" onclick="abrirModalAgregar()"><i class="bi bi-person-plus-fill me-1"></i> Añadir Personal</button>
+        <?php endif; ?>
+
+        <?php if ($puedeGuardar): ?>
         <button class="btn btn-primary shadow-sm rounded-pill px-4 fw-bold" onclick="guardarOrganigrama()" id="btnGuardar"><i class="bi bi-save me-1"></i> Guardar Cambios</button>
+        <?php endif; ?>
     </div>
 </div>
 
@@ -164,7 +243,7 @@ include '../Includes/sidebar.php';
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content border-0 shadow-lg">
             <div class="modal-header bg-secondary text-white py-3">
-                <h5 class="modal-title fw-bold"><i class="bi bi-sliders me-2"></i>Apariencia y Descarga</h5>
+                <h5 class="modal-title fw-bold"><i class="bi bi-sliders me-2"></i><?= $puedeExportar ? 'Apariencia y Descarga' : 'Opciones de Visualización' ?></h5>
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
             </div>
             <div class="modal-body bg-body-tertiary p-4">
@@ -182,7 +261,7 @@ include '../Includes/sidebar.php';
                     </div>
                 </div>
                 <h6 class="fw-bold text-success mb-3"><i class="bi bi-distribute-vertical me-2"></i>2. Distribución</h6>
-                <div class="card border-0 shadow-sm mb-4">
+                <div class="card border-0 shadow-sm <?= $puedeExportar ? 'mb-4' : '' ?>">
                     <div class="card-body">
                         <select id="selectEstructura" class="form-select shadow-sm" onchange="cambiarEstructuraArbol()">
                             <option value="mixed">Mixto (Automático)</option>
@@ -191,12 +270,14 @@ include '../Includes/sidebar.php';
                         </select>
                     </div>
                 </div>
+                <?php if ($puedeExportar): ?>
                 <h6 class="fw-bold text-danger mb-3"><i class="bi bi-download me-2"></i>3. Guardar Documento</h6>
                 <div class="d-flex gap-2">
                     <button class="btn btn-outline-primary flex-fill fw-bold py-2" onclick="exportarPNG()"><i class="bi bi-filetype-png d-block fs-3 mb-1"></i> Imagen PNG</button>
                     <button class="btn btn-outline-danger flex-fill fw-bold py-2" onclick="exportarPDF()"><i class="bi bi-printer d-block fs-3 mb-1"></i> Imprimir / PDF</button>
                     <button class="btn btn-outline-warning text-dark flex-fill fw-bold py-2" onclick="exportarSVG()"><i class="bi bi-filetype-svg d-block fs-3 mb-1"></i> Vector SVG</button>
                 </div>
+                <?php endif; ?>
             </div>
         </div>
     </div>
@@ -215,9 +296,13 @@ include '../Includes/sidebar.php';
                 <p class="text-center fw-bold mb-3" id="opcionesNodeName"></p>
                 <div class="d-grid gap-2">
                     <button class="btn btn-info text-white fw-bold text-start" onclick="abrirDesdeMenu('detalles')"><i class="bi bi-eye-fill me-2"></i> Ver Detalles</button>
+                    <?php if ($puedeEditar): ?>
                     <button class="btn btn-warning text-dark fw-bold text-start" onclick="abrirDesdeMenu('editar')"><i class="bi bi-diagram-2-fill me-2"></i> Cambiar de Jefe</button>
-                    <button class="btn btn-success fw-bold text-start" onclick="abrirDesdeMenu('redirigir_crud')"><i class="bi bi-pencil-square me-2"></i> Editar en Personal</button>
+                    <?php endif; ?>
+                    <button class="btn btn-success fw-bold text-start d-none" id="btnMenuEditarPersonal" onclick="abrirDesdeMenu('redirigir_crud')"><i class="bi bi-pencil-square me-2"></i> Editar en Personal</button>
+                    <?php if ($puedeEliminar): ?>
                     <button class="btn btn-danger fw-bold text-start mt-2" onclick="abrirDesdeMenu('eliminar')"><i class="bi bi-trash-fill me-2"></i> Quitar del Organigrama</button>
+                    <?php endif; ?>
                 </div>
             </div>
         </div>
@@ -274,7 +359,7 @@ include '../Includes/sidebar.php';
     </div>
 </div>
 
-<!-- MODAL CAMBIAR JEFE -->
+<?php if ($puedeEditar): ?>
 <div class="modal fade" id="modalEditPosition" tabindex="-1" data-bs-backdrop="false">
     <div class="modal-dialog modal-dialog-centered modal-sm">
         <div class="modal-content border border-warning shadow-lg">
@@ -294,8 +379,9 @@ include '../Includes/sidebar.php';
         </div>
     </div>
 </div>
+<?php endif; ?>
 
-<!-- MODAL AGREGAR NODO -->
+<?php if ($puedeCrear): ?>
 <div class="modal fade" id="modalAddNode" tabindex="-1" data-bs-backdrop="false">
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content border border-success shadow-lg">
@@ -309,7 +395,7 @@ include '../Includes/sidebar.php';
                     <select id="selectEmpleado" class="form-select border-primary shadow-sm">
                         <option value="">Seleccione a la persona...</option>
                         <?php foreach ($empleados as $e): ?>
-                            <option value="<?= $e['id'] ?>"><?= htmlspecialchars($e['apellidos'] . ', ' . $e['nombres'], ENT_QUOTES, 'UTF-8') ?> - (<?= htmlspecialchars($e['cargo'], ENT_QUOTES, 'UTF-8') ?>)</option>
+                            <option value="<?= (int)$e['id'] ?>"><?= htmlspecialchars($e['apellidos'] . ', ' . $e['nombres'], ENT_QUOTES, 'UTF-8') ?> - (<?= htmlspecialchars($e['cargo'], ENT_QUOTES, 'UTF-8') ?>)</option>
                         <?php endforeach; ?>
                     </select>
                 </div>
@@ -324,10 +410,18 @@ include '../Includes/sidebar.php';
         </div>
     </div>
 </div>
+<?php endif; ?>
 
 <script>
     const dataTree = <?= $jerarquia_actual ?>;
     const todosEmpleados = <?= $personal_json ?>;
+    const CSRF_TOKEN_ORG = <?= json_encode(generarTokenCSRF()) ?>;
+    const PERMISOS_EDIT_TIPO = <?= json_encode($permEditPorTipo) ?>;
+    const PUEDE_CREAR_ORG = <?= $puedeCrear ? 'true' : 'false' ?>;
+    const PUEDE_EDITAR_ORG = <?= $puedeEditar ? 'true' : 'false' ?>;
+    const PUEDE_ELIMINAR_ORG = <?= $puedeEliminar ? 'true' : 'false' ?>;
+    const PUEDE_EXPORTAR_ORG = <?= $puedeExportar ? 'true' : 'false' ?>;
+    const PUEDE_GUARDAR_ORG = <?= $puedeGuardar ? 'true' : 'false' ?>;
 
     OrgChart.SEARCH_PLACEHOLDER = "🔍 Buscar empleado (Nombre, Cargo o Cédula)...";
 
@@ -336,7 +430,7 @@ include '../Includes/sidebar.php';
         layout: OrgChart.mixed, 
         enableSearch: true,
         searchFields: ["name", "title", "cedula"],
-        enableDragDrop: true,
+        enableDragDrop: PUEDE_EDITAR_ORG,
         mouseScrool: OrgChart.action.zoom,
         toolbar: { zoom: true, fit: true },
         nodeMenu: null, 
@@ -352,8 +446,10 @@ include '../Includes/sidebar.php';
 
     let tieneCambiosSinGuardar = false;
     function marcarComoModificado() {
+        if (!PUEDE_GUARDAR_ORG) return;
         tieneCambiosSinGuardar = true;
         let btn = document.getElementById('btnGuardar');
+        if (!btn) return;
         btn.classList.remove('btn-primary');
         btn.classList.add('btn-danger', 'pulse-warning');
         btn.innerHTML = '<i class="bi bi-exclamation-circle me-1"></i> ¡Guardar Cambios!';
@@ -361,11 +457,12 @@ include '../Includes/sidebar.php';
     function marcarComoGuardado() {
         tieneCambiosSinGuardar = false;
         let btn = document.getElementById('btnGuardar');
+        if (!btn) return;
         btn.classList.remove('btn-danger', 'pulse-warning');
         btn.classList.add('btn-primary');
         btn.innerHTML = '<i class="bi bi-save me-1"></i> Guardar Cambios';
     }
-    chart.onDrop(function () { marcarComoModificado(); });
+    chart.onDrop(function () { if (PUEDE_EDITAR_ORG) marcarComoModificado(); });
 
     window.addEventListener('beforeunload', function (e) {
         if (tieneCambiosSinGuardar) {
@@ -413,9 +510,7 @@ include '../Includes/sidebar.php';
             let svgClone = obtenerSvgConFiltros();
             if (!svgClone) return alert("Error al procesar el organigrama.");
             let svgData = new XMLSerializer().serializeToString(svgClone);
-            if (!svgData.match(/^<svg[^>]+xmlns="http\:\/\/www\.w3\.org\/2000\/svg"/)) {
-                svgData = svgData.replace(/^<svg/, '<svg xmlns="http://www.w3.org/2000/svg"');
-            }
+            if (!svgData.match(/^<svg[^>]+xmlns="http\:\/\/www\.w3\.org\/2000\/svg"/)) svgData = svgData.replace(/^<svg/, '<svg xmlns="http://www.w3.org/2000/svg"');
             let canvas = document.createElement("canvas");
             let ctx = canvas.getContext("2d");
             let img = new Image();
@@ -435,6 +530,7 @@ include '../Includes/sidebar.php';
     }
 
     function exportarSVG() {
+        if (!PUEDE_EXPORTAR_ORG) return;
         bootstrap.Modal.getInstance(document.getElementById('modalExportacion'))?.hide();
         chart.fit();
         setTimeout(() => {
@@ -450,6 +546,7 @@ include '../Includes/sidebar.php';
     }
 
     function exportarPNG() {
+        if (!PUEDE_EXPORTAR_ORG) return;
         bootstrap.Modal.getInstance(document.getElementById('modalExportacion'))?.hide();
         generarCanvasOrganigrama(function (canvas) {
             let a = document.createElement("a"); a.download = "Organigrama_Luis_Urdaneta.png"; a.href = canvas.toDataURL("image/png"); a.click();
@@ -457,12 +554,19 @@ include '../Includes/sidebar.php';
     }
 
     function exportarPDF() {
+        if (!PUEDE_EXPORTAR_ORG) return;
         bootstrap.Modal.getInstance(document.getElementById('modalExportacion'))?.hide();
         generarCanvasOrganigrama(function (canvas) {
             let imgData = canvas.toDataURL("image/png");
             let printContainer = document.getElementById('print-container');
             if (!printContainer) { printContainer = document.createElement('div'); printContainer.id = 'print-container'; document.body.appendChild(printContainer); }
-            printContainer.innerHTML = `<img src="${imgData}" style="max-width: 100%; max-height: 95vh; object-fit: contain;">`;
+            printContainer.innerHTML = '';
+            const imgEl = document.createElement('img');
+            imgEl.src = imgData;
+            imgEl.style.maxWidth = '100%';
+            imgEl.style.maxHeight = '95vh';
+            imgEl.style.objectFit = 'contain';
+            printContainer.appendChild(imgEl);
             setTimeout(() => { window.print(); }, 300);
         });
     }
@@ -471,6 +575,8 @@ include '../Includes/sidebar.php';
         let nodeData = chart.get(nodeId);
         document.getElementById('opcionesNodeId').value = nodeId;
         document.getElementById('opcionesNodeName').innerText = nodeData.name;
+        const btnEditPers = document.getElementById('btnMenuEditarPersonal');
+        if (btnEditPers) btnEditPers.classList.toggle('d-none', !nodeData.can_edit_crud);
         new bootstrap.Modal(document.getElementById('modalOpcionesNodo')).show();
         return false; 
     });
@@ -496,7 +602,7 @@ include '../Includes/sidebar.php';
                 document.getElementById('detSangre').innerText = node.tipo_sangre || 'S/R';
                 document.getElementById('detBanco').innerText = node.banco || 'S/R';
                 new bootstrap.Modal(document.getElementById('modalVerDetalles')).show();
-            } else if (accion === 'editar') {
+            } else if (accion === 'editar' && PUEDE_EDITAR_ORG) {
                 document.getElementById('editNodeId').value = node.id;
                 document.getElementById('editNodeName').innerText = node.name;
                 let selectJefe = document.getElementById('selectNuevoJefe');
@@ -513,9 +619,9 @@ include '../Includes/sidebar.php';
                     }
                 }
                 new bootstrap.Modal(document.getElementById('modalEditPosition')).show();
-            } else if (accion === 'redirigir_crud') {
-                window.location.href = `personal.php?tipo=${node.tipo_personal}&auto_edit=${node.id}`;
-            } else if (accion === 'eliminar') {
+            } else if (accion === 'redirigir_crud' && node.can_edit_crud) {
+                window.location.href = `personal.php?tipo=${encodeURIComponent(node.tipo_personal)}&auto_edit=${encodeURIComponent(node.id)}`;
+            } else if (accion === 'eliminar' && PUEDE_ELIMINAR_ORG) {
                 if (confirm("¿Seguro que desea quitar a " + node.name + " del esquema gráfico?")) {
                     chart.removeNode(id);
                     marcarComoModificado();
@@ -525,6 +631,7 @@ include '../Includes/sidebar.php';
     }
 
     function abrirModalAgregar() {
+        if (!PUEDE_CREAR_ORG) return;
         let selectJefe = document.getElementById('selectJefeAgregar');
         selectJefe.innerHTML = '<option value="">Ninguno (Será Nodo Raíz / Director)</option>';
         for (let id in chart.nodes) {
@@ -539,6 +646,7 @@ include '../Includes/sidebar.php';
     }
 
     function confirmarAgregar() {
+        if (!PUEDE_CREAR_ORG) return;
         let empId = document.getElementById('selectEmpleado').value;
         let pid = document.getElementById('selectJefeAgregar').value;
         if (pid === "") pid = null;
@@ -547,19 +655,21 @@ include '../Includes/sidebar.php';
 
         let empData = todosEmpleados.find(e => e.id == empId);
         if (empData) {
-            let iniciales = (empData.nombres.charAt(0) + empData.apellidos.charAt(0)).toUpperCase();
+            let iniciales = ((empData.nombres.charAt(0) || '') + (empData.apellidos.charAt(0) || '')).toUpperCase().replace(/[^A-Z0-9ÁÉÍÓÚÜÑ]/g, '') || 'LU';
             let color = '0d6efd'; let textoColor = 'ffffff';
             if (empData.tipo_personal_id == 2) color = '198754';
             if (empData.tipo_personal_id == 3) { color = 'ffc107'; textoColor = '000000'; }
-            let svgAvatar = `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' fill='%23${color}'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23${textoColor}' font-size='40' font-family='Arial' font-weight='bold'>${iniciales}</text></svg>`;
+            let svgAvatar = `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' fill='%23${color}'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23${textoColor}' font-size='40' font-family='Arial' font-weight='bold'>${encodeURIComponent(iniciales)}</text></svg>`;
+            let tPers = parseInt(empData.tipo_personal_id, 10) || 1;
 
             chart.addNode({
-                id: parseInt(empData.id),
-                pid: pid ? parseInt(pid) : null,
+                id: parseInt(empData.id, 10),
+                pid: pid ? parseInt(pid, 10) : null,
                 name: empData.apellidos + ', ' + empData.nombres,
                 title: empData.cargo,
                 img: empData.foto ? empData.foto : svgAvatar,
-                tipo_personal: empData.tipo_personal_id,
+                tipo_personal: tPers,
+                can_edit_crud: !!PERMISOS_EDIT_TIPO[tPers],
                 cedula: 'V-' + empData.cedula,
                 telefono: empData.telefono || 'S/R',
                 correo: empData.correo_electronico || 'S/R',
@@ -572,17 +682,19 @@ include '../Includes/sidebar.php';
     }
 
     function confirmarEdicionPosicion() {
+        if (!PUEDE_EDITAR_ORG) return;
         let id = document.getElementById('editNodeId').value;
         let pid = document.getElementById('selectNuevoJefe').value;
         if (pid === "") pid = null;
         let nodeData = chart.get(id);
-        nodeData.pid = pid ? parseInt(pid) : null;
+        nodeData.pid = pid ? parseInt(pid, 10) : null;
         chart.updateNode(nodeData);
         marcarComoModificado();
         bootstrap.Modal.getInstance(document.getElementById('modalEditPosition')).hide();
     }
 
     function vaciarArbol() {
+        if (!PUEDE_ELIMINAR_ORG) return;
         if (confirm('¿Seguro que desea limpiar todo el esquema visual? (Recuerde guardar para sincronizar).')) {
             chart.load([]); 
             marcarComoModificado();
@@ -590,6 +702,7 @@ include '../Includes/sidebar.php';
     }
 
     async function guardarOrganigrama() {
+        if (!PUEDE_GUARDAR_ORG) return;
         let btn = document.getElementById('btnGuardar');
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Guardando...';
         btn.disabled = true;
@@ -599,14 +712,19 @@ include '../Includes/sidebar.php';
             for (let id in chart.nodes) {
                 let n = chart.nodes[id];
                 if (n && n.id !== undefined && n.id !== null) {
-                    let empId = parseInt(n.id);
-                    let jefeId = (n.pid !== undefined && n.pid !== null && n.pid !== "" && n.pid !== 0) ? parseInt(n.pid) : null;
+                    let empId = parseInt(n.id, 10);
+                    let jefeId = (n.pid !== undefined && n.pid !== null && n.pid !== "" && n.pid !== 0) ? parseInt(n.pid, 10) : null;
                     if (!isNaN(empId)) nodosExtraidos.push({ id: empId, pid: (!isNaN(jefeId) && jefeId !== empId) ? jefeId : null });
                 }
             }
             let formData = new FormData();
+            formData.append('csrf_token', CSRF_TOKEN_ORG);
             formData.append('nodos', JSON.stringify(nodosExtraidos));
-            let response = await fetch('organigrama.php', { method: 'POST', body: formData });
+            let response = await fetch('organigrama.php', {
+                method: 'POST',
+                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                body: formData
+            });
             let result = await response.json();
             if (result.success) marcarComoGuardado();
             else { alert("Error al guardar: " + result.error); btn.innerHTML = '<i class="bi bi-exclamation-circle me-1"></i> ¡Guardar Cambios!'; }
