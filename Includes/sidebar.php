@@ -52,7 +52,7 @@ $puedeConfig = function_exists('tienePermisoVista') && isset($_SESSION['admin_id
 
 <!-- CONTENIDO PRINCIPAL -->
 <div id="page-content-wrapper">
-    <nav class="navbar navbar-expand-lg navbar-top px-3 px-md-4 py-2 d-flex justify-content-between align-items-center gap-2">
+    <nav class="navbar navbar-expand-lg navbar-top px-3 px-md-4 py-2 d-flex justify-content-between align-items-center gap-2" style="position: relative; z-index: 1035;">
         
         <button class="btn btn-icon-theme shadow-sm d-none d-lg-inline-flex align-items-center justify-content-center" id="menu-toggle" aria-label="Contraer o expandir menú lateral" title="Modo compacto">
             <i class="bi bi-list fs-5"></i>
@@ -73,7 +73,7 @@ $puedeConfig = function_exists('tienePermisoVista') && isset($_SESSION['admin_id
             <div id="navSearchDropdown" class="list-group position-absolute w-100 shadow-lg d-none mt-1" style="z-index: 1080; max-height: 400px; overflow-y: auto;"></div>
         </div>
 
-        <div class="d-flex align-items-center ms-auto gap-2">
+        <div class="d-flex align-items-center ms-auto gap-2" style="position: relative; z-index: 1040;">
             <?php if ($puedeConfig): ?>
             <a href="configuracion.php" class="btn btn-icon-theme rounded-circle shadow-sm d-none d-sm-flex align-items-center justify-content-center" style="width: 40px; height: 40px;" aria-label="Configuración del sistema" title="Configuración">
                 <i class="bi bi-gear-fill fs-6"></i>
@@ -81,7 +81,7 @@ $puedeConfig = function_exists('tienePermisoVista') && isset($_SESSION['admin_id
             <?php endif; ?>
 
             <div class="dropdown">
-                <button class="btn btn-icon-theme rounded-pill shadow-sm d-flex align-items-center gap-2 py-1 ps-1 pe-3" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Menú de usuario">
+                <button id="btnCuentaUsuario" class="btn btn-icon-theme rounded-pill shadow-sm d-flex align-items-center gap-2 py-1 ps-1 pe-3" type="button" data-bs-toggle="dropdown" data-bs-display="static" aria-expanded="false" aria-label="Menú de usuario">
                     <span class="rounded-circle bg-primary text-white fw-bold d-inline-flex align-items-center justify-content-center" style="width: 32px; height: 32px; font-size: 0.8rem;">
                         <?= htmlspecialchars($inicialesNav) ?>
                     </span>
@@ -91,7 +91,7 @@ $puedeConfig = function_exists('tienePermisoVista') && isset($_SESSION['admin_id
                     </span>
                     <i class="bi bi-chevron-down small text-muted"></i>
                 </button>
-                <ul class="dropdown-menu dropdown-menu-end shadow border-0 mt-2" style="min-width: 220px;">
+                <ul class="dropdown-menu dropdown-menu-end shadow border-0 mt-2" style="min-width: 220px; z-index: 1085;">
                     <li class="px-3 py-2 border-bottom">
                         <div class="fw-bold small"><?= htmlspecialchars($nombreUserNav) ?></div>
                         <small class="text-muted">Rol: <?= htmlspecialchars($rolUserNav) ?></small>

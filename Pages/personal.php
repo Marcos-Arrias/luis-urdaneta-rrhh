@@ -487,7 +487,7 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
     <h2 class="fw-bold mb-0"><i class="bi <?= $ui['icono'] ?> me-2 text-primary"></i> <?= $ui['titulo'] ?></h2>
     <?php if ($puedeCrear): ?>
-    <button type="button" class="btn btn-primary shadow-sm rounded-pill px-4 fw-bold" data-bs-toggle="modal" data-bs-target="#modalRegistro" onclick="limpiarFormulario()">
+    <button type="button" class="btn btn-primary shadow-sm rounded-pill px-4 fw-bold" id="btnNuevoPersonal" onclick="abrirModalNuevoPersonal()">
         <i class="bi bi-plus-lg me-2"></i> <?= $ui['btn'] ?>
     </button>
     <?php endif; ?>
@@ -619,13 +619,13 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
                                 </button>
                                 <?php if ($puedeEditar || $puedeEliminar): ?>
                                 <div class="dropdown">
-                                    <button type="button" class="btn btn-sm btn-icon-theme rounded-circle" data-bs-toggle="dropdown" aria-label="Más acciones">
-                                        <i class="bi bi-three-dots-vertical"></i>
+                                    <button type="button" class="btn btn-sm btn-icon-theme rounded-circle btn-acciones-personal" onclick="toggleAccionesPersonal(this, event)" aria-expanded="false" aria-label="Más acciones">
+                                        <i class="bi bi-three-dots-vertical" style="pointer-events:none;"></i>
                                     </button>
-                                    <ul class="dropdown-menu dropdown-menu-end shadow border-0">
+                                    <ul class="dropdown-menu shadow border-0 menu-acciones-personal">
                                         <?php if ($puedeEditar): ?>
                                         <li>
-                                            <button type="button" class="dropdown-item" onclick="editarRegistro(this)" data-empleado="<?= htmlspecialchars(json_encode($d), ENT_QUOTES, 'UTF-8') ?>" data-bs-toggle="modal" data-bs-target="#modalRegistro">
+                                            <button type="button" class="dropdown-item btn-editar-personal" onclick="abrirModalEditarPersonal(this)" data-empleado="<?= htmlspecialchars(json_encode($d), ENT_QUOTES, 'UTF-8') ?>">
                                                 <i class="bi bi-pencil me-2 text-warning"></i>Editar datos
                                             </button>
                                         </li>
@@ -917,6 +917,30 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
 <?php endif; ?>
 
 <script>
+function abrirModalNuevoPersonal() {
+    try {
+        if (typeof window.limpiarFormulario === 'function') window.limpiarFormulario();
+    } catch (err) {
+        console.error('Error al limpiar formulario:', err);
+    }
+    const modalEl = document.getElementById('modalRegistro');
+    if (modalEl && typeof bootstrap !== 'undefined') {
+        bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    }
+}
+
+function abrirModalEditarPersonal(btn) {
+    try {
+        if (typeof window.editarRegistro === 'function') window.editarRegistro(btn);
+    } catch (err) {
+        console.error('Error al cargar edición:', err);
+    }
+    const modalEl = document.getElementById('modalRegistro');
+    if (modalEl && typeof bootstrap !== 'undefined') {
+        bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    }
+}
+
 function alternarPanelDoc(panelId, minimizar) {
     const panel = document.getElementById(panelId);
     if (!panel) return;
@@ -1053,19 +1077,20 @@ function actualizarVisibilidadDocs() {
     if (!inp) return;
     const query = inp.value.trim().toLowerCase(), etiqueta = document.getElementById('etiquetaFiltroRecientes'), items = document.querySelectorAll('.item-doc-vincular');
     if (query !== '') {
-        etiqueta.textContent = `Resultados para "${query}"`;
+        if (etiqueta) etiqueta.textContent = `Resultados para "${query}"`;
         items.forEach(item => item.classList.toggle('d-none', !item.innerText.toLowerCase().includes(query)));
     } else if (mostrandoTodosDocs) {
-        etiqueta.innerHTML = `<i class="bi bi-list-ul me-1"></i>Mostrando todos los documentos`;
+        if (etiqueta) etiqueta.innerHTML = `<i class="bi bi-list-ul me-1"></i>Mostrando todos los documentos`;
         items.forEach(item => item.classList.remove('d-none'));
     } else {
-        etiqueta.innerHTML = `<i class="bi bi-clock-history me-1"></i>Mostrando los 5 más recientes (y los vinculados)`;
+        if (etiqueta) etiqueta.innerHTML = `<i class="bi bi-clock-history me-1"></i>Mostrando los 5 más recientes (y los vinculados)`;
         items.forEach(item => { item.classList.toggle('d-none', !(item.getAttribute('data-reciente') === '1' || item.querySelector('.chk-vincular-doc')?.checked)); });
     }
 }
 function toggleMostrarTodosDocs() {
     mostrandoTodosDocs = !mostrandoTodosDocs;
-    document.getElementById('btnToggleTodosDocs').innerText = mostrandoTodosDocs ? 'Solo 5 recientes' : 'Ver todos (<?= count($docsRepositorio) ?>)';
+    const btn = document.getElementById('btnToggleTodosDocs');
+    if (btn) btn.innerText = mostrandoTodosDocs ? 'Solo 5 recientes' : 'Ver todos (<?= count($docsRepositorio) ?>)';
     actualizarVisibilidadDocs();
 }
 document.getElementById('buscarDocVincular')?.addEventListener('input', actualizarVisibilidadDocs);
@@ -1136,3 +1161,206 @@ function cargarCargosTraslado() {
 }
 function abrirModalBulkMove() { cargarCargosTraslado(); new bootstrap.Modal(document.getElementById('modalBulkMove')).show(); }
 function ejecutarBulkMove() {
+    const selTipo = document.getElementById('selectNuevoTipoMasivo'), nuevoTipo = selTipo.value, nombreTipo = selTipo.options[selTipo.selectedIndex].text, nuevoCargo = document.getElementById('selectNuevoCargoMasivo').value;
+    if (!nuevoCargo) return alert("Debe existir al menos un cargo en esa categoría.");
+    if (confirm(`¿Cambiar a los ${selectedIds.size} trabajador(es) al tipo "${nombreTipo}"?`)) {
+        document.getElementById('bulkAccion').value = 'bulk_move';
+        document.getElementById('bulkIds').value = getSelectedArray();
+        document.getElementById('bulkNuevoTipo').value = nuevoTipo;
+        document.getElementById('bulkNuevoCargo').value = nuevoCargo;
+        document.getElementById('bulkForm').submit();
+    }
+}
+
+let persPaginaActual = 1;
+function renderizarPaginacionPersonal() {
+    const porPagina = parseInt(document.getElementById('persPorPagina')?.value || '15', 10);
+    const filas = Array.from(document.querySelectorAll('#tablaPersonal tbody tr.fila-personal'));
+    const total = filas.length, totalPaginas = Math.max(1, Math.ceil(total / porPagina));
+    if (persPaginaActual > totalPaginas) persPaginaActual = totalPaginas;
+    const inicio = (persPaginaActual - 1) * porPagina, fin = inicio + porPagina;
+    filas.forEach((tr, idx) => { tr.style.display = (idx >= inicio && idx < fin) ? '' : 'none'; });
+    const info = document.getElementById('persInfoPaginacion');
+    if (info) info.innerText = total === 0 ? 'Sin registros' : `Mostrando ${inicio + 1}–${Math.min(fin, total)} de ${total}`;
+    const ul = document.getElementById('persPaginacionUl');
+    if (!ul) return; ul.innerHTML = '';
+    if (totalPaginas <= 1) return;
+    const crearBtn = (txt, pag, dis, act) => {
+        const li = document.createElement('li'); li.className = `page-item ${dis ? 'disabled' : ''} ${act ? 'active' : ''}`;
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'page-link'; b.innerHTML = txt;
+        if (!dis && !act) b.onclick = () => { persPaginaActual = pag; renderizarPaginacionPersonal(); };
+        li.appendChild(b); ul.appendChild(li);
+    };
+    crearBtn('&laquo;', persPaginaActual - 1, persPaginaActual === 1, false);
+    for (let p = 1; p <= totalPaginas; p++) {
+        if (p === 1 || p === totalPaginas || Math.abs(p - persPaginaActual) <= 1) crearBtn(p, p, false, p === persPaginaActual);
+        else if (Math.abs(p - persPaginaActual) === 2) crearBtn('...', p, true, false);
+    }
+    crearBtn('&raquo;', persPaginaActual + 1, persPaginaActual === totalPaginas, false);
+}
+document.getElementById('persPorPagina')?.addEventListener('change', () => { persPaginaActual = 1; renderizarPaginacionPersonal(); });
+
+const getCellValue = (tr, idx) => tr.children[idx].innerText || tr.children[idx].textContent;
+const comparer = (idx, asc) => (a, b) => ((v1, v2) => 
+    v1 !== '' && v2 !== '' && !isNaN(v1) && !isNaN(v2) ? v1 - v2 : v1.toString().localeCompare(v2)
+    )(getCellValue(asc ? a : b, idx), getCellValue(asc ? b : a, idx));
+
+document.querySelectorAll('th.sortable').forEach(th => th.addEventListener('click', (() => {
+    const table = th.closest('table'), tbody = table.querySelector('tbody');
+    Array.from(th.parentNode.children).forEach(s => { if (s !== th) s.classList.remove('asc', 'desc'); });
+    let asc = th.classList.contains('asc');
+    th.classList.toggle('asc', !asc); th.classList.toggle('desc', asc);
+    Array.from(tbody.querySelectorAll('tr.fila-personal'))
+        .sort(comparer(Array.from(th.parentNode.children).indexOf(th), !asc))
+        .forEach(tr => tbody.appendChild(tr));
+    renderizarPaginacionPersonal();
+})));
+
+let dragColIndex = null;
+function dragStart(e) { dragColIndex = Array.from(e.target.parentNode.children).indexOf(e.target); e.dataTransfer.effectAllowed = "move"; }
+function dragOver(e) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }
+function drop(e) {
+    e.preventDefault(); let targetTh = e.target.closest('th');
+    if (!targetTh || !targetTh.classList.contains('sortable')) return;
+    let targetIndex = Array.from(targetTh.parentNode.children).indexOf(targetTh);
+    if (dragColIndex === targetIndex) return;
+    targetTh.closest('table').querySelectorAll('tr').forEach(row => {
+        let cells = row.children;
+        if (cells.length > Math.max(dragColIndex, targetIndex)) {
+            if (dragColIndex < targetIndex) cells[targetIndex].after(cells[dragColIndex]);
+            else cells[targetIndex].before(cells[dragColIndex]);
+        }
+    });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+    // Mover modales y offcanvas al body para evitar bloqueos de z-index o overflow
+    ['modalRegistro', 'modalBulkMove', 'modalQuickAddCargo', 'panelDatosExtra'].forEach(idEl => {
+        const el = document.getElementById(idEl);
+        if (el) document.body.appendChild(el);
+    });
+
+    renderizarPaginacionPersonal();
+
+    window.cerrarMenusAccionesPersonal = function() {
+        document.querySelectorAll('.menu-acciones-personal.show').forEach(m => {
+            m.classList.remove('show');
+            m.style.display = '';
+        });
+        document.querySelectorAll('#tablaPersonal .btn-acciones-personal[aria-expanded="true"]').forEach(b => {
+            b.setAttribute('aria-expanded', 'false');
+        });
+    };
+
+    window.toggleAccionesPersonal = function(btn, event) {
+        if (event) {
+            event.preventDefault();
+            event.stopPropagation();
+        }
+        if (!btn._menuAcciones) {
+            btn._menuAcciones = btn.parentElement.querySelector('.menu-acciones-personal');
+        }
+        const menu = btn._menuAcciones;
+        if (!menu) return;
+
+        const estabaAbierto = menu.classList.contains('show');
+        window.cerrarMenusAccionesPersonal();
+        if (estabaAbierto) return;
+
+        document.body.appendChild(menu);
+        menu.classList.add('show');
+        menu.style.position = 'fixed';
+        menu.style.display = 'block';
+        menu.style.visibility = 'hidden';
+        menu.style.zIndex = '2050';
+        menu.style.margin = '0';
+
+        const rect = btn.getBoundingClientRect();
+        const mw = menu.offsetWidth || 170;
+        const mh = menu.offsetHeight || 95;
+        const left = Math.max(8, Math.min(rect.right - mw, window.innerWidth - mw - 8));
+        const top = (rect.bottom + mh + 8 > window.innerHeight)
+            ? Math.max(8, rect.top - mh - 4)
+            : (rect.bottom + 4);
+
+        menu.style.left = left + 'px';
+        menu.style.top = top + 'px';
+        menu.style.visibility = 'visible';
+        btn.setAttribute('aria-expanded', 'true');
+    };
+
+    document.addEventListener('click', (e) => {
+        if (!e.target.closest('.menu-acciones-personal') && !e.target.closest('.btn-acciones-personal')) {
+            window.cerrarMenusAccionesPersonal();
+        }
+    });
+    window.addEventListener('scroll', window.cerrarMenusAccionesPersonal, true);
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') window.cerrarMenusAccionesPersonal();
+    });
+
+    const previewBox = document.getElementById('floating-img-preview');
+    document.querySelectorAll('.preview-hover-trigger').forEach(el => {
+        el.addEventListener('mouseenter', () => {
+            const imgSrc = el.getAttribute('data-preview-img'), title = el.getAttribute('data-preview-title') || '';
+            if (!imgSrc || !previewBox) return;
+            const rect = el.getBoundingClientRect();
+            previewBox.innerHTML = '';
+            const imgEl = document.createElement('img');
+            imgEl.src = imgSrc;
+            imgEl.className = 'img-fluid rounded mb-1';
+            imgEl.style.maxHeight = '150px';
+            imgEl.style.objectFit = 'cover';
+            imgEl.alt = title;
+            const divTit = document.createElement('div');
+            divTit.className = 'small fw-bold text-truncate';
+            divTit.textContent = title;
+            previewBox.appendChild(imgEl);
+            previewBox.appendChild(divTit);
+
+            previewBox.style.left = Math.min(rect.right + 10, window.innerWidth - 210) + 'px';
+            previewBox.style.top = Math.max(10, Math.min(rect.top - 20, window.innerHeight - 200)) + 'px';
+            previewBox.classList.remove('d-none');
+        });
+        el.addEventListener('mouseleave', () => previewBox?.classList.add('d-none'));
+    });
+
+    const originalLimpiar = window.limpiarFormulario;
+    window.limpiarFormulario = function() {
+        if (typeof originalLimpiar === 'function') originalLimpiar();
+        resetearColaArchivos();
+        limpiarCheckboxesDocumentos();
+        alternarPanelDoc('panelSubirDocs', false);
+        alternarPanelDoc('panelVincularDocs', true);
+    };
+
+    const originalEditar = window.editarRegistro;
+    window.editarRegistro = function(btn) {
+        if (typeof originalEditar === 'function') originalEditar(btn);
+        resetearColaArchivos();
+        cargarCheckboxesDocumentos(btn);
+        alternarPanelDoc('panelSubirDocs', false);
+        alternarPanelDoc('panelVincularDocs', true);
+    };
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const autoEditId = urlParams.get('auto_edit');
+    if (autoEditId && <?= $puedeEditar ? 'true' : 'false' ?>) {
+        let targetBtn = null;
+        for (let btn of document.querySelectorAll('.btn-editar-personal')) {
+            try { if (JSON.parse(btn.getAttribute('data-empleado')).id == autoEditId) { targetBtn = btn; break; } } catch (e) {}
+        }
+        if (targetBtn) {
+            setTimeout(() => { abrirModalEditarPersonal(targetBtn); }, 300);
+        }
+        window.history.replaceState(null, '', window.location.pathname + '?tipo=' + (urlParams.get('tipo') || '1'));
+    }
+
+    if (urlParams.get('nuevo') === '1' && <?= $puedeCrear ? 'true' : 'false' ?>) {
+        setTimeout(() => { abrirModalNuevoPersonal(); }, 200);
+        window.history.replaceState(null, '', window.location.pathname + '?tipo=' + (urlParams.get('tipo') || '1'));
+    }
+});
+</script>
+
+<?php include '../Includes/footer.php'; ?>
