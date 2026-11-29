@@ -1,46 +1,201 @@
 <?php
 require_once '../PHP/connection.php';
+date_default_timezone_set('America/Caracas');
 
-// 1. VERIFICACIÓN ESTRICTA: RBAC + EXCLUSIVO SUPERADMIN (HTTP 403)
-exigirAccesoVista($pdo, '/Pages/usuarios_roles.php', 'LEER');
-if ((int)($_SESSION['rol_id'] ?? 0) !== 1 && strcasecmp($_SESSION['rol_nombre'] ?? '', 'SuperAdmin') !== 0) {
-    http_response_code(403);
-    include '../Includes/header.php';
-    include '../Includes/sidebar.php';
-    echo '<div class="alert alert-danger shadow-sm p-4 text-center rounded-4 mt-5">
-            <i class="bi bi-shield-lock-fill fs-1 d-block mb-2"></i>
-            <h4>Acceso Exclusivo de SuperAdmin (HTTP 403)</h4>
-            <p class="mb-0">Solo el SuperAdministrador tiene autorización para administrar cuentas de usuario y roles.</p>
-          </div>';
-    include '../Includes/footer.php';
+// 1. PROTECCIÓN RBAC DE LA VISTA (HTTP 403)
+exigirAccesoVista($pdo, '/Pages/cronograma.php', 'LEER');
+$uid = (int)($_SESSION['admin_id'] ?? 0);
+
+$puedeCrear    = tienePermisoVista($pdo, $uid, '/Pages/cronograma.php', 'CREAR');
+$puedeEditar   = tienePermisoVista($pdo, $uid, '/Pages/cronograma.php', 'EDITAR');
+$puedeEliminar = tienePermisoVista($pdo, $uid, '/Pages/cronograma.php', 'ELIMINAR');
+$puedeRolesRap = ($puedeCrear || $puedeEditar);
+
+$coloresRolesMapa = [
+    'primary'   => 'bg-primary-subtle text-primary border border-primary-subtle',
+    'info'      => 'bg-info-subtle text-info-emphasis border border-info-subtle',
+    'success'   => 'bg-success-subtle text-success border border-success-subtle',
+    'warning'   => 'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+    'danger'    => 'bg-danger-subtle text-danger border border-danger-subtle',
+    'secondary' => 'bg-body-secondary text-body border'
+];
+
+// =========================================================================
+// 2. ACTUALIZACIÓN AUTOMÁTICA DE ESQUEMA PARA ROLES INDIVIDUALES Y RÁPIDOS
+// =========================================================================
+function asegurarEsquemaRolesParticipacion($pdo) {
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS `cat_roles_participacion` (
+            `id` INT AUTO_INCREMENT PRIMARY KEY,
+            `nombre` VARCHAR(60) NOT NULL UNIQUE,
+            `color_badge` VARCHAR(20) NOT NULL DEFAULT 'secondary',
+            `es_sistema` TINYINT(1) NOT NULL DEFAULT 0
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    ");
+
+    $pdo->exec("
+        INSERT IGNORE INTO `cat_roles_participacion` (`nombre`, `color_badge`, `es_sistema`) VALUES
+        ('Organizador', 'primary', 1),
+        ('Ponente', 'info', 1),
+        ('Asistente', 'secondary', 1),
+        ('Apoyo', 'warning', 1)
+    ");
+
+    // Si la columna aún es ENUM, ampliarla a VARCHAR(60) conservando los datos existentes
+    $stCol = $pdo->query("
+        SELECT DATA_TYPE
+        FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'cronograma_participantes'
+          AND COLUMN_NAME = 'rol_participacion'
+        LIMIT 1
+    ");
+    $dataType = strtolower((string)$stCol->fetchColumn());
+    if ($dataType === 'enum') {
+        $pdo->exec("
+            ALTER TABLE `cronograma_participantes`
+            MODIFY COLUMN `rol_participacion` VARCHAR(60) NOT NULL DEFAULT 'Asistente'
+        ");
+    }
+}
+
+try {
+    asegurarEsquemaRolesParticipacion($pdo);
+} catch (PDOException $e) {
+    // Continuar con respaldo seguro si no tuviera privilegios ALTER
+}
+
+$hoy = date('Y-m-d');
+$fechaFiltro = $_GET['fecha_filtro'] ?? $hoy;
+if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fechaFiltro)) {
+    $fechaFiltro = $hoy;
+}
+
+// =========================================================================
+// 3. ENDPOINTS AJAX PARA ROLES RÁPIDOS (CON CSRF + RBAC + ACID)
+// =========================================================================
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_accion'])) {
+    if (ob_get_level() > 0) ob_clean();
+    header('Content-Type: application/json; charset=utf-8');
+
+    exigirOrigenLocal(true);
+    exigirCSRF(true);
+
+    $ajaxAccion = $_POST['ajax_accion'] ?? '';
+
+    if ($ajaxAccion === 'crear_rol_rapido') {
+        if (!$puedeRolesRap) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Acceso denegado (HTTP 403): Sin permiso para crear roles de participación.']);
+            exit;
+        }
+
+        $nombreRol = substr(trim($_POST['nombre'] ?? ''), 0, 60);
+        $colorRol  = trim($_POST['color_badge'] ?? 'secondary');
+        if (!array_key_exists($colorRol, $coloresRolesMapa)) {
+            $colorRol = 'secondary';
+        }
+
+        if ($nombreRol === '') {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'error' => 'Escribe el nombre del rol.']);
+            exit;
+        }
+
+        try {
+            $chkDup = $pdo->prepare("SELECT id FROM cat_roles_participacion WHERE LOWER(nombre) = LOWER(?) LIMIT 1");
+            $chkDup->execute([$nombreRol]);
+            if ($chkDup->fetchColumn()) {
+                http_response_code(409);
+                echo json_encode(['success' => false, 'error' => 'Ya existe un rol con ese nombre.']);
+                exit;
+            }
+
+            $pdo->beginTransaction();
+            $stIns = $pdo->prepare("INSERT INTO cat_roles_participacion (nombre, color_badge, es_sistema) VALUES (?, ?, 0)");
+            $stIns->execute([$nombreRol, $colorRol]);
+            $nuevoId = (int)$pdo->lastInsertId();
+
+            registrarHistorial($pdo, 'Cronograma', 'CREAR', "Creó rol rápido de participación: '$nombreRol'.", $nuevoId);
+            $pdo->commit();
+
+            echo json_encode([
+                'success' => true,
+                'rol' => [
+                    'id'          => $nuevoId,
+                    'nombre'      => $nombreRol,
+                    'color_badge' => $colorRol,
+                    'es_sistema'  => 0
+                ]
+            ]);
+        } catch (PDOException $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            http_response_code(500);
+            echo json_encode(['success' => false, 'error' => 'No se pudo guardar el rol rápido.']);
+        }
+        exit;
+    }
+
+    if ($ajaxAccion === 'eliminar_rol_rapido') {
+        if (!$puedeEliminar) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Acceso denegado (HTTP 403): Sin permiso para eliminar roles.']);
+            exit;
+        }
+
+        $rolId = intval($_POST['id'] ?? 0);
+        try {
+            $stRol = $pdo->prepare("SELECT id, nombre, es_sistema FROM cat_roles_participacion WHERE id = ? LIMIT 1");
+            $stRol->execute([$rolId]);
+            $rowRol = $stRol->fetch(PDO::FETCH_ASSOC);
+
+            if (!$rowRol) {
+                http_response_code(404);
+                echo json_encode(['success' => false, 'error' => 'El rol no existe.']);
+                exit;
+            }
+            if ((int)$rowRol['es_sistema'] === 1) {
+                http_response_code(400);
+                echo json_encode(['success' => false, 'error' => 'Los roles base del sistema no se pueden eliminar.']);
+                exit;
+            }
+
+            $stUso = $pdo->prepare("SELECT COUNT(*) FROM cronograma_participantes WHERE LOWER(rol_participacion) = LOWER(?)");
+            $stUso->execute([$rowRol['nombre']]);
+            if ((int)$stUso->fetchColumn() > 0) {
+                http_response_code(409);
+                echo json_encode(['success' => false, 'error' => 'No se puede eliminar porque está asignado en actividades existentes.']);
+                exit;
+            }
+
+            $pdo->beginTransaction();
+            $pdo->prepare("DELETE FROM cat_roles_participacion WHERE id = ? AND es_sistema = 0")->execute([$rolId]);
+            registrarHistorial($pdo, 'Cronograma', 'ELIMINAR', "Eliminó rol rápido de participación: '{$rowRol['nombre']}'.", $rolId);
+            $pdo->commit();
+
+            echo json_encode(['success' => true, 'id' => $rolId, 'nombre' => $rowRol['nombre']]);
+        } catch (PDOException $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            http_response_code(500);
+            echo json_encode(['success' => false, 'error' => 'Error al eliminar el rol.']);
+        }
+        exit;
+    }
+
+    http_response_code(400);
+    echo json_encode(['success' => false, 'error' => 'Acción AJAX no reconocida.']);
     exit;
 }
 
-$mapaVistaModulo = [
-    1 => 1, 2 => 1, 3 => 1, 4 => 1, 5 => 1,
-    6 => 2, 7 => 2, 8 => 2, 9 => 2,
-    10 => 3, 11 => 3, 13 => 3, 14 => 3
-];
-
-$reglasVistas = [
-    '/Pages/dashboard.php'       => ['desc' => 'Ver estadísticas, gráficos y resúmenes del día',     'perms' => ['LEER']],
-    '/Pages/personal.php?tipo=1' => ['desc' => 'Gestionar expedientes del personal docente',         'perms' => ['LEER', 'CREAR', 'EDITAR', 'ELIMINAR']],
-    '/Pages/personal.php?tipo=2' => ['desc' => 'Gestionar expedientes del personal administrativo',  'perms' => ['LEER', 'CREAR', 'EDITAR', 'ELIMINAR']],
-    '/Pages/personal.php?tipo=3' => ['desc' => 'Gestionar expedientes del personal obrero',          'perms' => ['LEER', 'CREAR', 'EDITAR', 'ELIMINAR']],
-    '/Pages/organigrama.php'     => ['desc' => 'Construir jerarquía visual y descargar organigrama', 'perms' => ['LEER', 'CREAR', 'EDITAR', 'ELIMINAR', 'EXPORTAR']],
-    '/Pages/calendario.php'      => ['desc' => 'Asignar y modificar turnos de horarios semanales',   'perms' => ['LEER', 'CREAR', 'EDITAR', 'ELIMINAR']],
-    '/Pages/asistencias.php'     => ['desc' => 'Registrar entradas, salidas e inasistencias',        'perms' => ['LEER', 'CREAR', 'EDITAR', 'ELIMINAR']],
-    '/Pages/cronograma.php'      => ['desc' => 'Programar actividades y convocar participantes',     'perms' => ['LEER', 'CREAR', 'EDITAR', 'ELIMINAR']],
-    '/Pages/documentos.php'      => ['desc' => 'Subir, previsualizar y asociar documentos digitales','perms' => ['LEER', 'CREAR', 'EDITAR', 'ELIMINAR']],
-    '/Pages/historial.php'       => ['desc' => 'Consultar el registro histórico de movimientos',     'perms' => ['LEER']],
-    '/Pages/configuracion.php'   => ['desc' => 'Ajustes visuales, atajos y gestión de cargos',       'perms' => ['LEER', 'CREAR', 'ELIMINAR']],
-    '/PHP/exportar.php'          => ['desc' => 'Descargar listados en Excel, PDF, Word e Imagen',    'perms' => ['EXPORTAR']],
-    '/PHP/importar.php'          => ['desc' => 'Cargar listados desde Excel o copias de seguridad',  'perms' => ['CREAR']]
-];
-
 // =========================================================================
-// 2. PROCESAMIENTO DE FORMULARIOS (CSRF + VALIDACIONES + TRANSACCIONES ACID)
+// 4. PROCESAMIENTO POST DE ACTIVIDADES (CSRF + RBAC + ROLES INDIVIDUALES)
 // =========================================================================
+$rolesDisponibles = $pdo->query("SELECT id, nombre, color_badge, es_sistema FROM cat_roles_participacion ORDER BY es_sistema DESC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
+$mapaRolesPorNombreLower = [];
+foreach ($rolesDisponibles as $rd) {
+    $mapaRolesPorNombreLower[mb_strtolower($rd['nombre'], 'UTF-8')] = $rd;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     exigirCSRF();
     $accion = $_POST['accion'] ?? '';
@@ -48,726 +203,1148 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $pdo->beginTransaction();
 
-        if ($accion === 'crear_usuario') {
-            $nombre = substr(trim($_POST['nombre'] ?? ''), 0, 100);
-            $pass   = $_POST['password'] ?? '';
-            $rol_id = intval($_POST['rol_id'] ?? 0);
-            $activo = isset($_POST['activo']) ? 1 : 0;
-
-            if (strlen($nombre) < 3 || $rol_id <= 0) {
+        if ($accion === 'crear' || $accion === 'editar') {
+            if ($accion === 'crear' && !$puedeCrear) {
                 $pdo->rollBack();
-                header("Location: usuarios_roles.php?msg=datos_incompletos#tab-usuarios");
-                exit;
+                http_response_code(403);
+                die("Acceso denegado (HTTP 403): Sin permiso para programar actividades.");
             }
-            if (strlen($pass) < 6) {
+            if ($accion === 'editar' && !$puedeEditar) {
                 $pdo->rollBack();
-                header("Location: usuarios_roles.php?msg=pass_corta#tab-usuarios");
-                exit;
+                http_response_code(403);
+                die("Acceso denegado (HTTP 403): Sin permiso para modificar actividades.");
             }
 
-            $chkRol = $pdo->prepare("SELECT id FROM rol WHERE id = ? LIMIT 1");
-            $chkRol->execute([$rol_id]);
-            if (!$chkRol->fetchColumn()) {
+            $titulo      = substr(trim($_POST['titulo'] ?? ''), 0, 150);
+            $fecha       = trim($_POST['fecha'] ?? '');
+            $horaInicio  = trim($_POST['hora_inicio'] ?? '');
+            $horaFin     = trim($_POST['hora_fin'] ?? '');
+            $descripcion = trim($_POST['descripcion'] ?? '');
+
+            if ($titulo === '' ||
+                !preg_match('/^\d{4}-\d{2}-\d{2}$/', $fecha) ||
+                !preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $horaInicio) ||
+                !preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $horaFin)) {
                 $pdo->rollBack();
-                header("Location: usuarios_roles.php?msg=datos_incompletos#tab-usuarios");
-                exit;
-            }
-
-            $hash = password_hash($pass, PASSWORD_BCRYPT);
-            $pdo->prepare("INSERT INTO usuario (nombre, password_hash, activo) VALUES (?, ?, ?)")
-                ->execute([$nombre, $hash, $activo]);
-            $uidNuevo = $pdo->lastInsertId();
-
-            $pdo->prepare("INSERT INTO r_usuario_rol (usuario_id, rol_id) VALUES (?, ?)")
-                ->execute([$uidNuevo, $rol_id]);
-
-            registrarHistorial($pdo, 'usuario', 'CREAR', "Creó la cuenta de usuario '$nombre' (Rol #$rol_id).", $uidNuevo);
-            $pdo->commit();
-            header("Location: usuarios_roles.php?msg=usr_creado#tab-usuarios");
-            exit;
-        }
-        elseif ($accion === 'editar_usuario') {
-            $uidEdit = intval($_POST['id'] ?? 0);
-            $nombre  = substr(trim($_POST['nombre'] ?? ''), 0, 100);
-            $pass    = $_POST['password'] ?? '';
-            $rol_id  = intval($_POST['rol_id'] ?? 0);
-            $activo  = isset($_POST['activo']) ? 1 : 0;
-
-            if ($uidEdit <= 0 || strlen($nombre) < 3 || $rol_id <= 0) {
-                $pdo->rollBack();
-                header("Location: usuarios_roles.php?msg=datos_incompletos#tab-usuarios");
-                exit;
-            }
-            if ($pass !== '' && strlen($pass) < 6) {
-                $pdo->rollBack();
-                header("Location: usuarios_roles.php?msg=pass_corta#tab-usuarios");
+                header("Location: cronograma.php?fecha_filtro=" . urlencode($fechaFiltro) . "&msg=error_datos");
                 exit;
             }
 
-            $chkRol = $pdo->prepare("SELECT id FROM rol WHERE id = ? LIMIT 1");
-            $chkRol->execute([$rol_id]);
-            if (!$chkRol->fetchColumn()) {
+            $hIniNorm = strlen($horaInicio) === 5 ? ($horaInicio . ':00') : $horaInicio;
+            $hFinNorm = strlen($horaFin) === 5 ? ($horaFin . ':00') : $horaFin;
+            if ($hFinNorm <= $hIniNorm) {
                 $pdo->rollBack();
-                header("Location: usuarios_roles.php?msg=datos_incompletos#tab-usuarios");
+                header("Location: cronograma.php?fecha_filtro=" . urlencode($fecha) . "&msg=error_hora");
                 exit;
             }
 
-            if ($uidEdit === (int)$_SESSION['admin_id'] || $uidEdit === 1) {
-                $activo = 1;
-            }
-            if ($uidEdit === 1) {
-                $rol_id = 1;
-            }
-
-            $stmtOld = $pdo->prepare("SELECT u.activo, ur.rol_id FROM usuario u LEFT JOIN r_usuario_rol ur ON u.id = ur.usuario_id WHERE u.id = ? LIMIT 1");
-            $stmtOld->execute([$uidEdit]);
-            $estadoPrevio = $stmtOld->fetch();
-
-            if ($pass !== '') {
-                $hash = password_hash($pass, PASSWORD_BCRYPT);
-                $pdo->prepare("UPDATE usuario SET nombre = ?, password_hash = ?, activo = ? WHERE id = ?")
-                    ->execute([$nombre, $hash, $activo, $uidEdit]);
-            } else {
-                $pdo->prepare("UPDATE usuario SET nombre = ?, activo = ? WHERE id = ?")
-                    ->execute([$nombre, $activo, $uidEdit]);
-            }
-
-            $pdo->prepare("DELETE FROM r_usuario_rol WHERE usuario_id = ?")->execute([$uidEdit]);
-            $pdo->prepare("INSERT INTO r_usuario_rol (usuario_id, rol_id) VALUES (?, ?)")->execute([$uidEdit, $rol_id]);
-
-            if ($uidEdit !== (int)$_SESSION['admin_id']) {
-                $cambioClave = ($pass !== '');
-                $cambioRol   = ($estadoPrevio && (int)$estadoPrevio['rol_id'] !== $rol_id);
-                if ($activo === 0 || $cambioClave || $cambioRol) {
-                    $pdo->prepare("DELETE FROM sesiones_usuarios WHERE usuario_id = ?")->execute([$uidEdit]);
-                }
-            }
-
-            registrarHistorial($pdo, 'usuario', 'ACTUALIZAR', "Actualizó la cuenta '$nombre' (Rol #$rol_id, Activo: $activo).", $uidEdit);
-            $pdo->commit();
-            header("Location: usuarios_roles.php?msg=usr_editado#tab-usuarios");
-            exit;
-        }
-        elseif ($accion === 'eliminar_usuario') {
-            $uidDel = intval($_POST['id'] ?? 0);
-            if ($uidDel === (int)$_SESSION['admin_id'] || $uidDel === 1 || $uidDel <= 0) {
-                $pdo->rollBack();
-                header("Location: usuarios_roles.php?msg=usr_protegido#tab-usuarios");
-                exit;
-            }
-            $pdo->prepare("DELETE FROM sesiones_usuarios WHERE usuario_id = ?")->execute([$uidDel]);
-            $pdo->prepare("DELETE FROM usuario WHERE id = ?")->execute([$uidDel]);
-            registrarHistorial($pdo, 'usuario', 'ELIMINAR', "Eliminó la cuenta de usuario #$uidDel.", $uidDel);
-            $pdo->commit();
-            header("Location: usuarios_roles.php?msg=usr_eliminado#tab-usuarios");
-            exit;
-        }
-        elseif ($accion === 'crear_rol' || $accion === 'editar_rol') {
-            $nombreRol = substr(trim($_POST['nombre_rol'] ?? ''), 0, 50);
-            $descRol   = substr(trim($_POST['descripcion'] ?? ''), 0, 255);
-            $rolId     = intval($_POST['id'] ?? 0);
-
-            if ($nombreRol === '') {
-                $pdo->rollBack();
-                header("Location: usuarios_roles.php?msg=datos_incompletos#tab-roles");
-                exit;
-            }
-
-            if ($accion === 'crear_rol') {
-                $pdo->prepare("INSERT INTO rol (nombre_rol, descripcion) VALUES (?, ?)")->execute([$nombreRol, $descRol]);
-                $rolId = (int)$pdo->lastInsertId();
-                $verb = 'CREAR';
-                $msgDest = 'rol_creado';
-            } else {
-                if ($rolId <= 0) {
-                    $pdo->rollBack();
-                    header("Location: usuarios_roles.php?msg=datos_incompletos#tab-roles");
-                    exit;
-                }
-                if ($rolId === 1) {
-                    $nombreRol = 'SuperAdmin';
-                }
-                $pdo->prepare("UPDATE rol SET nombre_rol = ?, descripcion = ? WHERE id = ?")->execute([$nombreRol, $descRol, $rolId]);
-                $pdo->prepare("DELETE FROM r_modulo_rol WHERE rol_id = ?")->execute([$rolId]);
-                $verb = 'ACTUALIZAR';
-                $msgDest = 'rol_editado';
-            }
-
-            $modulosValidos = array_flip($pdo->query("SELECT id FROM modulo")->fetchAll(PDO::FETCH_COLUMN));
-            $permisosMap    = [];
-            foreach ($pdo->query("SELECT id, nombre_permiso FROM permisos")->fetchAll() as $pm) {
-                $permisosMap[(int)$pm['id']] = $pm['nombre_permiso'];
-            }
-            $vistasMap = [];
-            foreach ($pdo->query("SELECT id, ruta_acceso FROM vistas")->fetchAll() as $vs) {
-                $vistasMap[(int)$vs['id']] = $vs['ruta_acceso'];
-            }
-
-            $modulosHabilitados = array_map('intval', $_POST['modulos_habilitados'] ?? []);
-            $permisosVista = $_POST['permisos_vista'] ?? [];
-
-            foreach ($permisosVista as $vId => $pArr) {
-                $mId = $mapaVistaModulo[intval($vId)] ?? null;
-                if ($mId && !empty($pArr) && !in_array($mId, $modulosHabilitados, true)) {
-                    $modulosHabilitados[] = $mId;
-                }
-            }
-            if ($rolId === 1 && !in_array(3, $modulosHabilitados, true)) {
-                $modulosHabilitados[] = 3;
-            }
-            $modulosHabilitados = array_unique(array_filter($modulosHabilitados, fn($m) => isset($modulosValidos[$m])));
-
-            $rmrPorModulo = [];
-            $stmtRmr = $pdo->prepare("INSERT INTO r_modulo_rol (rol_id, modulo_id, habilitado) VALUES (?, ?, 1)");
-            foreach ($modulosHabilitados as $mId) {
-                $stmtRmr->execute([$rolId, $mId]);
-                $rmrPorModulo[$mId] = (int)$pdo->lastInsertId();
-            }
-
-            $stmtVp = $pdo->prepare("INSERT IGNORE INTO vistas_permiso (r_modulo_rol_id, vista_id, permiso_id, permitido) VALUES (?, ?, ?, 1)");
-            foreach ($permisosVista as $vIdRaw => $pIds) {
-                $vId = intval($vIdRaw);
-                if ($vId === 12 || !isset($vistasMap[$vId])) continue;
-                $mId = $mapaVistaModulo[$vId] ?? null;
-                $rutaV = $vistasMap[$vId];
-                $permsPermitidosVista = $reglasVistas[$rutaV]['perms'] ?? [];
-
-                if ($mId && isset($rmrPorModulo[$mId]) && is_array($pIds)) {
-                    $rmrId = $rmrPorModulo[$mId];
-                    foreach ($pIds as $pIdRaw) {
-                        $pId = intval($pIdRaw);
-                        if (isset($permisosMap[$pId]) && in_array($permisosMap[$pId], $permsPermitidosVista, true)) {
-                            $stmtVp->execute([$rmrId, $vId, $pId]);
+            // Leer mapa individual [personal_id => rol_individual] desde JSON o inputs individuales
+            $asignacionesRaw = [];
+            if (!empty($_POST['participantes_json'])) {
+                $dec = json_decode($_POST['participantes_json'], true);
+                if (is_array($dec)) {
+                    foreach ($dec as $item) {
+                        if (!is_array($item)) continue;
+                        $pid = intval($item['id'] ?? 0);
+                        $rol = substr(trim((string)($item['rol'] ?? 'Asistente')), 0, 60);
+                        if ($pid > 0) {
+                            $asignacionesRaw[$pid] = $rol !== '' ? $rol : 'Asistente';
                         }
+                    }
+                }
+            } elseif (!empty($_POST['participantes_roles']) && is_array($_POST['participantes_roles'])) {
+                foreach ($_POST['participantes_roles'] as $pidKey => $rolVal) {
+                    $pid = intval($pidKey);
+                    $rol = substr(trim((string)$rolVal), 0, 60);
+                    if ($pid > 0) {
+                        $asignacionesRaw[$pid] = $rol !== '' ? $rol : 'Asistente';
                     }
                 }
             }
 
-            if ($rolId === 1 && isset($rmrPorModulo[3])) {
-                foreach ([1, 2, 3, 4, 5] as $pIdSA) {
-                    $stmtVp->execute([$rmrPorModulo[3], 12, $pIdSA]);
+            // Validar que cada personal_id exista realmente en BD y normalizar rol contra catálogo
+            $asignacionesValidas = [];
+            if (!empty($asignacionesRaw)) {
+                $idsSolicitados = array_keys($asignacionesRaw);
+                $ph = implode(',', array_fill(0, count($idsSolicitados), '?'));
+                $stValP = $pdo->prepare("SELECT id FROM personal WHERE id IN ($ph)");
+                $stValP->execute($idsSolicitados);
+
+                foreach ($stValP->fetchAll(PDO::FETCH_COLUMN) as $pidOk) {
+                    $pidOk = (int)$pidOk;
+                    $rolTxt = $asignacionesRaw[$pidOk] ?? 'Asistente';
+                    $rolKey = mb_strtolower($rolTxt, 'UTF-8');
+                    $rolFinal = isset($mapaRolesPorNombreLower[$rolKey])
+                        ? $mapaRolesPorNombreLower[$rolKey]['nombre']
+                        : $rolTxt;
+                    $asignacionesValidas[$pidOk] = $rolFinal;
                 }
             }
 
-            registrarHistorial($pdo, 'rol', $verb, "Configuró el rol '$nombreRol' con sus permisos.", $rolId);
-            $pdo->commit();
-            header("Location: usuarios_roles.php?msg=$msgDest#tab-roles");
-            exit;
-        }
-        elseif ($accion === 'eliminar_rol') {
-            $rolDel = intval($_POST['id'] ?? 0);
-            if ($rolDel === 1 || $rolDel <= 0) {
-                $pdo->rollBack();
-                header("Location: usuarios_roles.php?msg=rol_protegido#tab-roles");
+            $descGuardar = ($descripcion !== '') ? $descripcion : null;
+
+            if ($accion === 'crear') {
+                $stmtIns = $pdo->prepare("
+                    INSERT INTO cronograma_eventos (fecha, hora_inicio, hora_fin, titulo, descripcion, usuario_id)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                ");
+                $stmtIns->execute([$fecha, $hIniNorm, $hFinNorm, $titulo, $descGuardar, ($uid > 0 ? $uid : null)]);
+                $eventoId = (int)$pdo->lastInsertId();
+
+                if (!empty($asignacionesValidas)) {
+                    $stmtPart = $pdo->prepare("
+                        INSERT INTO cronograma_participantes (evento_id, personal_id, rol_participacion)
+                        VALUES (?, ?, ?)
+                    ");
+                    foreach ($asignacionesValidas as $pid => $rolIndividual) {
+                        $stmtPart->execute([$eventoId, $pid, $rolIndividual]);
+                    }
+                }
+
+                registrarHistorial($pdo, 'Cronograma', 'CREAR', "Programó la actividad '$titulo' para el $fecha (" . count($asignacionesValidas) . " participantes).", $eventoId);
+                $pdo->commit();
+                header("Location: cronograma.php?fecha_filtro=" . urlencode($fecha) . "&msg=creado");
+                exit;
+            } else {
+                $eventoId = intval($_POST['id'] ?? 0);
+                if ($eventoId <= 0) {
+                    $pdo->rollBack();
+                    header("Location: cronograma.php?fecha_filtro=" . urlencode($fecha) . "&msg=error_datos");
+                    exit;
+                }
+
+                $chkEv = $pdo->prepare("SELECT id FROM cronograma_eventos WHERE id = ? LIMIT 1");
+                $chkEv->execute([$eventoId]);
+                if (!$chkEv->fetchColumn()) {
+                    $pdo->rollBack();
+                    header("Location: cronograma.php?fecha_filtro=" . urlencode($fechaFiltro) . "&msg=error_datos");
+                    exit;
+                }
+
+                $pdo->prepare("
+                    UPDATE cronograma_eventos
+                    SET fecha = ?, hora_inicio = ?, hora_fin = ?, titulo = ?, descripcion = ?
+                    WHERE id = ?
+                ")->execute([$fecha, $hIniNorm, $hFinNorm, $titulo, $descGuardar, $eventoId]);
+
+                $pdo->prepare("DELETE FROM cronograma_participantes WHERE evento_id = ?")->execute([$eventoId]);
+
+                if (!empty($asignacionesValidas)) {
+                    $stmtPart = $pdo->prepare("
+                        INSERT INTO cronograma_participantes (evento_id, personal_id, rol_participacion)
+                        VALUES (?, ?, ?)
+                    ");
+                    foreach ($asignacionesValidas as $pid => $rolIndividual) {
+                        $stmtPart->execute([$eventoId, $pid, $rolIndividual]);
+                    }
+                }
+
+                registrarHistorial($pdo, 'Cronograma', 'ACTUALIZAR', "Actualizó la actividad '$titulo' ($fecha).", $eventoId);
+                $pdo->commit();
+                header("Location: cronograma.php?fecha_filtro=" . urlencode($fecha) . "&msg=editado");
                 exit;
             }
-            $pdo->prepare("DELETE FROM rol WHERE id = ?")->execute([$rolDel]);
-            registrarHistorial($pdo, 'rol', 'ELIMINAR', "Eliminó el rol #$rolDel.", $rolDel);
+        }
+        elseif ($accion === 'eliminar') {
+            if (!$puedeEliminar) {
+                $pdo->rollBack();
+                http_response_code(403);
+                die("Acceso denegado (HTTP 403): Sin permiso para eliminar actividades.");
+            }
+
+            $eventoId = intval($_POST['id'] ?? 0);
+            $fechaRet = trim($_POST['fecha_filtro'] ?? $fechaFiltro);
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fechaRet)) {
+                $fechaRet = $hoy;
+            }
+
+            if ($eventoId > 0) {
+                $stTit = $pdo->prepare("SELECT titulo FROM cronograma_eventos WHERE id = ? LIMIT 1");
+                $stTit->execute([$eventoId]);
+                $tituloDel = $stTit->fetchColumn() ?: ('#' . $eventoId);
+
+                $pdo->prepare("DELETE FROM documentos_enlaces WHERE tabla_destino = 'cronograma_eventos' AND registro_id = ?")
+                    ->execute([$eventoId]);
+                $pdo->prepare("DELETE FROM cronograma_eventos WHERE id = ?")
+                    ->execute([$eventoId]);
+
+                registrarHistorial($pdo, 'Cronograma', 'ELIMINAR', "Eliminó la actividad '$tituloDel' del cronograma.", $eventoId);
+            }
+
             $pdo->commit();
-            header("Location: usuarios_roles.php?msg=rol_eliminado#tab-roles");
+            header("Location: cronograma.php?fecha_filtro=" . urlencode($fechaRet) . "&msg=eliminado");
             exit;
         }
+
         $pdo->rollBack();
     } catch (PDOException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
-        if ($e->getCode() == 23000) {
-            if ($accion === 'eliminar_rol') {
-                header("Location: usuarios_roles.php?msg=rol_en_uso#tab-roles");
-                exit;
-            }
-            header("Location: usuarios_roles.php?msg=duplicado");
-            exit;
-        }
         die("Error DB: " . htmlspecialchars($e->getMessage()));
     }
 }
 
 // =========================================================================
-// 3. CONSULTAS PARA TABLAS Y MATRIZ
+// 5. CONSULTAS DE LECTURA PARA LA AGENDA DIARIA Y TIRA DE 7 DÍAS
 // =========================================================================
-$usuarios = $pdo->query("
-    SELECT u.id, u.nombre, u.activo, u.fecha_creacion, r.id AS rol_id, r.nombre_rol
-    FROM usuario u
-    LEFT JOIN r_usuario_rol rur ON u.id = rur.usuario_id
-    LEFT JOIN rol r ON rur.rol_id = r.id
-    ORDER BY u.id ASC
-")->fetchAll();
+$ayer   = date('Y-m-d', strtotime($fechaFiltro . ' -1 day'));
+$manana = date('Y-m-d', strtotime($fechaFiltro . ' +1 day'));
 
-$roles = $pdo->query("
-    SELECT r.*,
-           (SELECT COUNT(*) FROM r_usuario_rol rur WHERE rur.rol_id = r.id) AS total_usuarios,
-           (SELECT COUNT(*) FROM r_modulo_rol rmr WHERE rmr.rol_id = r.id AND rmr.habilitado = 1) AS total_modulos,
-           (SELECT COUNT(*) FROM vistas_permiso vp JOIN r_modulo_rol rmr ON vp.r_modulo_rol_id = rmr.id WHERE rmr.rol_id = r.id AND vp.permitido = 1) AS total_permisos
-    FROM rol r
-    ORDER BY r.id ASC
-")->fetchAll();
+$stEv = $pdo->prepare("
+    SELECT e.*, u.nombre AS creador_nombre
+    FROM cronograma_eventos e
+    LEFT JOIN usuario u ON e.usuario_id = u.id
+    WHERE e.fecha = ?
+    ORDER BY e.hora_inicio ASC, e.hora_fin ASC, e.id ASC
+");
+$stEv->execute([$fechaFiltro]);
+$eventos = $stEv->fetchAll(PDO::FETCH_ASSOC);
 
-$modulosCat  = $pdo->query("SELECT * FROM modulo ORDER BY orden ASC")->fetchAll();
-$vistasCat   = $pdo->query("SELECT * FROM vistas WHERE id <> 12 ORDER BY id ASC")->fetchAll();
-$permisosCat = $pdo->query("SELECT * FROM permisos ORDER BY id ASC")->fetchAll();
+$participantesPorEvento = [];
+$docsPorEvento = [];
 
-$vistasAgrupadas = [];
-foreach ($vistasCat as $v) {
-    if (isset($mapaVistaModulo[$v['id']])) {
-        $vistasAgrupadas[$mapaVistaModulo[$v['id']]][] = $v;
+if (!empty($eventos)) {
+    $evIds = array_map(fn($ev) => (int)$ev['id'], $eventos);
+    $phEv  = implode(',', array_fill(0, count($evIds), '?'));
+
+    $stPart = $pdo->prepare("
+        SELECT cp.evento_id, cp.personal_id, cp.rol_participacion,
+               p.nombres, p.apellidos, p.cedula
+        FROM cronograma_participantes cp
+        JOIN personal p ON cp.personal_id = p.id
+        WHERE cp.evento_id IN ($phEv)
+        ORDER BY FIELD(cp.rol_participacion, 'Organizador', 'Ponente', 'Asistente', 'Apoyo'), cp.rol_participacion ASC, p.apellidos ASC, p.nombres ASC
+    ");
+    $stPart->execute($evIds);
+    foreach ($stPart->fetchAll(PDO::FETCH_ASSOC) as $rowP) {
+        $participantesPorEvento[(int)$rowP['evento_id']][] = $rowP;
+    }
+
+    $stDocs = $pdo->prepare("
+        SELECT de.registro_id AS evento_id, d.id AS documento_id, d.codigo_archivo,
+               d.nombre_original, d.ruta_archivo, td.clave
+        FROM documentos_enlaces de
+        JOIN documentos d ON de.documento_id = d.id
+        JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id
+        WHERE de.tabla_destino = 'cronograma_eventos' AND de.registro_id IN ($phEv)
+        ORDER BY d.id DESC
+    ");
+    $stDocs->execute($evIds);
+    foreach ($stDocs->fetchAll(PDO::FETCH_ASSOC) as $rowD) {
+        $docsPorEvento[(int)$rowD['evento_id']][] = $rowD;
     }
 }
 
-$modulosPorRol = [];
-foreach ($pdo->query("SELECT rol_id, modulo_id FROM r_modulo_rol WHERE habilitado = 1")->fetchAll() as $rm) {
-    $modulosPorRol[$rm['rol_id']][] = (int)$rm['modulo_id'];
+$diaInicio = date('Y-m-d', strtotime($fechaFiltro . ' -3 days'));
+$diaFin    = date('Y-m-d', strtotime($fechaFiltro . ' +3 days'));
+
+$stSem = $pdo->prepare("
+    SELECT fecha, COUNT(*) AS total
+    FROM cronograma_eventos
+    WHERE fecha BETWEEN ? AND ?
+    GROUP BY fecha
+");
+$stSem->execute([$diaInicio, $diaFin]);
+$conteoSemana = [];
+foreach ($stSem->fetchAll(PDO::FETCH_ASSOC) as $s) {
+    $conteoSemana[$s['fecha']] = (int)$s['total'];
 }
-$permisosPorRol = [];
-foreach ($pdo->query("SELECT rmr.rol_id, vp.vista_id, vp.permiso_id FROM vistas_permiso vp JOIN r_modulo_rol rmr ON vp.r_modulo_rol_id = rmr.id WHERE vp.permitido = 1")->fetchAll() as $vp) {
-    $permisosPorRol[$vp['rol_id']][$vp['vista_id']][] = (int)$vp['permiso_id'];
-}
+
+$proximosEventos = $pdo->query("
+    SELECT e.id, e.fecha, e.hora_inicio, e.hora_fin, e.titulo,
+           (SELECT COUNT(*) FROM cronograma_participantes cp WHERE cp.evento_id = e.id) AS total_part
+    FROM cronograma_eventos e
+    WHERE e.fecha >= CURDATE()
+    ORDER BY e.fecha ASC, e.hora_inicio ASC
+    LIMIT 6
+")->fetchAll(PDO::FETCH_ASSOC);
+
+$personalActivo = ($puedeCrear || $puedeEditar)
+    ? $pdo->query("
+        SELECT p.id, p.cedula, p.nombres, p.apellidos,
+               COALESCE(MAX(c.nombre), 'Sin cargo') AS cargo,
+               COALESCE(MAX(t.id), 0) AS tipo_id,
+               COALESCE(MAX(t.nombre), 'Sin Categoría') AS tipo_nombre
+        FROM personal p
+        LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
+        LEFT JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
+        LEFT JOIN cat_tipos_personal t ON c.tipo_personal_id = t.id
+        WHERE p.estado_laboral = 'Activo'
+        GROUP BY p.id, p.cedula, p.nombres, p.apellidos
+        ORDER BY p.apellidos ASC, p.nombres ASC
+    ")->fetchAll(PDO::FETCH_ASSOC)
+    : [];
+
+$diasEsp   = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+$mesesEsp  = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+$tsFiltro  = strtotime($fechaFiltro);
+$fechaBonita = $diasEsp[(int)date('w', $tsFiltro)] . ' ' . date('j', $tsFiltro) . ' de ' . $mesesEsp[(int)date('n', $tsFiltro)] . ' de ' . date('Y', $tsFiltro);
+
+$verDocumentos = tienePermisoVista($pdo, $uid, '/Pages/documentos.php', 'LEER');
 
 include '../Includes/header.php';
 include '../Includes/sidebar.php';
 ?>
 
+<style>
+.day-card {
+    transition: all 0.2s ease-in-out;
+    border-radius: 12px;
+    min-width: 105px;
+}
+.day-card:hover {
+    transform: translateY(-3px);
+}
+.crono-event-card {
+    border-left: 5px solid var(--bs-primary) !important;
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+.crono-event-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.08) !important;
+}
+.crono-picker-box,
+.crono-assigned-box {
+    max-height: 240px;
+    overflow-y: auto;
+}
+.crono-worker-item:hover {
+    background-color: rgba(var(--bs-primary-rgb), 0.06);
+}
+</style>
+
+<!-- CABECERA -->
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
     <div>
-        <h2 class="fw-bold mb-0"><i class="bi bi-shield-lock-fill me-2 text-primary"></i> Usuarios y Control de Roles</h2>
-        <p class="text-muted small mb-0">Administración exclusiva de cuentas locales y permisos por sección.</p>
+        <h2 class="fw-bold mb-1"><i class="bi bi-calendar-event me-2 text-primary"></i> Cronograma Institucional</h2>
+        <p class="text-muted small mb-0">Agenda diaria de consejos docentes, reuniones, jornadas y roles individuales por participante.</p>
     </div>
-    <div class="d-flex gap-2">
-        <button type="button" class="btn btn-outline-primary rounded-pill px-4 fw-bold shadow-sm" data-bs-toggle="modal" data-bs-target="#modalRol" onclick="limpiarModalRol()">
-            <i class="bi bi-shield-plus me-1"></i> Nuevo Rol
-        </button>
-        <button type="button" class="btn btn-primary rounded-pill px-4 fw-bold shadow-sm" data-bs-toggle="modal" data-bs-target="#modalUsuario" onclick="limpiarModalUsuario()">
-            <i class="bi bi-person-plus-fill me-1"></i> Nuevo Usuario
-        </button>
-    </div>
+    <?php if ($puedeCrear): ?>
+    <button type="button" class="btn btn-primary shadow-sm rounded-pill px-4 fw-bold" data-bs-toggle="modal" data-bs-target="#modalRegistro" onclick="limpiarModalCronograma()">
+        <i class="bi bi-plus-lg me-1"></i> Nueva Actividad
+    </button>
+    <?php endif; ?>
 </div>
 
+<!-- ALERTAS -->
 <?php if (isset($_GET['msg'])): ?>
     <?php
-    $alertas = [
-        'usr_creado'       => ['success', 'Cuenta de usuario creada y asignada al rol exitosamente.'],
-        'usr_editado'      => ['info',    'Cuenta de usuario y rol actualizados correctamente.'],
-        'usr_eliminado'    => ['success', 'Cuenta de usuario eliminada.'],
-        'usr_protegido'    => ['warning', 'No puedes eliminar la cuenta principal ni tu propia sesión activa.'],
-        'rol_creado'       => ['success', 'Rol creado con sus permisos configurados.'],
-        'rol_editado'      => ['info',    'Permisos del rol actualizados correctamente.'],
-        'rol_eliminado'    => ['success', 'Rol eliminado correctamente.'],
-        'rol_protegido'    => ['warning', 'El rol SuperAdmin es el rol principal del sistema y no puede eliminarse.'],
-        'rol_en_uso'       => ['danger',  'Operación bloqueada: No puedes eliminar un rol que tiene usuarios asignados.'],
-        'duplicado'        => ['danger',  'Ya existe un usuario o rol con ese mismo nombre.'],
-        'pass_corta'       => ['warning', 'La contraseña debe tener al menos 6 caracteres.'],
-        'datos_incompletos'=> ['warning', 'Completa todos los campos obligatorios (usuario mínimo 3 caracteres).']
+    $alertasCrono = [
+        'creado'      => ['success', 'Actividad programada correctamente en el cronograma.'],
+        'editado'     => ['info',    'Actividad y roles individuales actualizados correctamente.'],
+        'eliminado'   => ['danger',  'Actividad eliminada del cronograma.'],
+        'error_hora'  => ['warning', 'La hora de finalización debe ser posterior a la hora de inicio.'],
+        'error_datos' => ['warning', 'Verifica que el título, la fecha y el horario tengan un formato válido.']
     ];
-    if (isset($alertas[$_GET['msg']])): $al = $alertas[$_GET['msg']]; ?>
-        <div class="alert alert-<?= $al[0] ?> alert-dismissible fade show shadow-sm">
-            <i class="bi bi-info-circle-fill me-2"></i> <?= $al[1] ?>
-            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    if (isset($alertasCrono[$_GET['msg']])): $ac = $alertasCrono[$_GET['msg']]; ?>
+        <div class="alert alert-<?= $ac[0] ?> alert-dismissible fade show shadow-sm py-2">
+            <i class="bi bi-info-circle-fill me-2"></i> <?= $ac[1] ?>
+            <button type="button" class="btn-close pb-2" data-bs-dismiss="alert"></button>
         </div>
     <?php endif; ?>
 <?php endif; ?>
 
-<ul class="nav nav-pills mb-4 gap-2" id="seguridadTabs" role="tablist">
-    <li class="nav-item">
-        <button class="nav-link active fw-bold" data-bs-toggle="pill" data-bs-target="#tab-usuarios" type="button">
-            <i class="bi bi-people-fill me-1"></i> Cuentas de Usuario (<?= count($usuarios) ?>)
-        </button>
-    </li>
-    <li class="nav-item">
-        <button class="nav-link fw-bold" data-bs-toggle="pill" data-bs-target="#tab-roles" type="button">
-            <i class="bi bi-diagram-2-fill me-1"></i> Roles y Permisos (<?= count($roles) ?>)
-        </button>
-    </li>
-</ul>
-
-<div class="tab-content">
-
-    <!-- PESTAÑA 1: CUENTAS DE USUARIO -->
-    <div class="tab-pane fade show active" id="tab-usuarios">
-        <div class="card shadow-sm border-0 overflow-hidden">
-            <div class="table-responsive">
-                <table class="table table-hover mb-0 align-middle">
-                    <thead class="table-light text-secondary">
-                        <tr>
-                            <th class="ps-4">Usuario</th>
-                            <th>Rol Asignado</th>
-                            <th class="text-center">Estado</th>
-                            <th class="text-center">Fecha Registro</th>
-                            <th class="text-center">Acciones</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <?php foreach ($usuarios as $u): ?>
-                        <tr>
-                            <td class="ps-4">
-                                <div class="d-flex align-items-center">
-                                    <div class="avatar-thumb me-3 bg-primary text-white d-flex align-items-center justify-content-center fw-bold">
-                                        <?= mb_strtoupper(mb_substr($u['nombre'], 0, 2, 'UTF-8'), 'UTF-8') ?>
-                                    </div>
-                                    <div>
-                                        <span class="fw-bold d-block"><?= htmlspecialchars($u['nombre']) ?></span>
-                                        <?php if ((int)$u['id'] === (int)$_SESSION['admin_id']): ?>
-                                            <span class="badge bg-info-subtle text-info-emphasis border" style="font-size: 0.65rem;">Tu sesión actual</span>
-                                        <?php endif; ?>
-                                    </div>
-                                </div>
-                            </td>
-                            <td>
-                                <span class="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill px-3 py-1 fw-bold">
-                                    <i class="bi bi-shield-check me-1"></i> <?= htmlspecialchars($u['nombre_rol'] ?? 'Sin Rol') ?>
-                                </span>
-                            </td>
-                            <td class="text-center">
-                                <?php if ((int)$u['activo'] === 1): ?>
-                                    <span class="badge bg-success-subtle text-success border border-success-subtle rounded-pill px-3">Activo</span>
-                                <?php else: ?>
-                                    <span class="badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill px-3">Bloqueado</span>
-                                <?php endif; ?>
-                            </td>
-                            <td class="text-center small text-muted"><?= date('d/m/Y', strtotime($u['fecha_creacion'])) ?></td>
-                            <td class="text-center text-nowrap">
-                                <button type="button" class="btn btn-sm btn-icon-theme text-warning rounded-circle me-1" onclick='editarUsuario(<?= htmlspecialchars(json_encode($u), ENT_QUOTES, 'UTF-8') ?>)' title="Editar usuario">
-                                    <i class="bi bi-pencil"></i>
-                                </button>
-                                <?php if ((int)$u['id'] !== (int)$_SESSION['admin_id'] && (int)$u['id'] !== 1): ?>
-                                <form action="" method="POST" class="d-inline" onsubmit="return confirm('¿Eliminar permanentemente esta cuenta de usuario?');">
-                                    <?= campoCSRF() ?>
-                                    <input type="hidden" name="accion" value="eliminar_usuario">
-                                    <input type="hidden" name="id" value="<?= (int)$u['id'] ?>">
-                                    <button type="submit" class="btn btn-sm btn-icon-theme text-danger rounded-circle" title="Eliminar usuario"><i class="bi bi-trash"></i></button>
-                                </form>
-                                <?php endif; ?>
-                            </td>
-                        </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
+<!-- TIRA SEMANAL DE 7 DÍAS -->
+<div class="card shadow-sm border-0 rounded-4 mb-4 bg-body-tertiary">
+    <div class="card-body p-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+            <div class="btn-group shadow-sm">
+                <a href="?fecha_filtro=<?= urlencode($ayer) ?>" class="btn btn-outline-secondary btn-sm px-3 fw-bold"><i class="bi bi-arrow-left me-1"></i> Anterior</a>
+                <a href="?fecha_filtro=<?= urlencode($hoy) ?>" class="btn btn-outline-primary btn-sm px-3 fw-bold <?= ($fechaFiltro === $hoy) ? 'active' : '' ?>"><i class="bi bi-calendar-check me-1"></i> Hoy</a>
+                <a href="?fecha_filtro=<?= urlencode($manana) ?>" class="btn btn-outline-secondary btn-sm px-3 fw-bold">Siguiente <i class="bi bi-arrow-right ms-1"></i></a>
             </div>
+            <form method="GET" class="d-flex align-items-center gap-2 m-0">
+                <span class="small fw-bold text-muted"><i class="bi bi-calendar3 me-1"></i>Ir a Fecha:</span>
+                <input type="date" name="fecha_filtro" class="form-control form-control-sm shadow-sm" value="<?= htmlspecialchars($fechaFiltro) ?>" onchange="this.form.submit()" style="width: 155px;">
+            </form>
         </div>
-    </div>
 
-    <!-- PESTAÑA 2: ROLES Y PERMISOS -->
-    <div class="tab-pane fade" id="tab-roles">
-        <div class="row g-3">
-            <?php foreach ($roles as $r): 
-                $modsRol  = $modulosPorRol[$r['id']] ?? [];
-                $permsRol = $permisosPorRol[$r['id']] ?? [];
+        <div class="d-flex overflow-auto gap-2 text-center pb-1">
+            <?php
+            for ($i = -3; $i <= 3; $i++):
+                $diaActual      = date('Y-m-d', strtotime($fechaFiltro . " $i day"));
+                $esSeleccionado = ($diaActual === $fechaFiltro);
+                $esHoy          = ($diaActual === $hoy);
+                $totalDia       = $conteoSemana[$diaActual] ?? 0;
+                $nombreDia      = $diasEsp[(int)date('w', strtotime($diaActual))];
+                $fechaNum       = date('d/m', strtotime($diaActual));
             ?>
-            <div class="col-md-6 col-lg-4">
-                <div class="card border-0 shadow-sm h-100 border-top border-4 <?= $r['id'] == 1 ? 'border-primary' : 'border-info' ?>">
-                    <div class="card-body d-flex flex-column justify-content-between">
-                        <div>
-                            <div class="d-flex justify-content-between align-items-start mb-2">
-                                <h5 class="fw-bold mb-0"><i class="bi bi-shield-fill me-2 text-primary"></i><?= htmlspecialchars($r['nombre_rol']) ?></h5>
-                                <span class="badge bg-body-secondary text-body border rounded-pill"><?= $r['total_usuarios'] ?> usuario(s)</span>
-                            </div>
-                            <p class="small text-muted mb-3"><?= htmlspecialchars($r['descripcion'] ?: 'Sin descripción') ?></p>
-
-                            <div class="d-flex flex-wrap gap-2 mb-3">
-                                <span class="badge bg-primary-subtle text-primary border border-primary-subtle">
-                                    <i class="bi bi-grid-fill me-1"></i> <?= $r['total_modulos'] ?> / <?= count($modulosCat) ?> Módulos
-                                </span>
-                                <span class="badge bg-success-subtle text-success border border-success-subtle">
-                                    <i class="bi bi-key-fill me-1"></i> <?= $r['total_permisos'] ?> Permisos
-                                </span>
-                            </div>
-                        </div>
-
-                        <div class="d-flex gap-2 pt-3 border-top">
-                            <button type="button" class="btn btn-sm btn-outline-primary flex-fill fw-bold rounded-pill"
-                                onclick='editarRol(<?= htmlspecialchars(json_encode([
-                                    "id" => $r["id"],
-                                    "nombre_rol" => $r["nombre_rol"],
-                                    "descripcion" => $r["descripcion"],
-                                    "modulos" => $modsRol,
-                                    "permisos" => $permsRol
-                                ]), ENT_QUOTES, 'UTF-8') ?>)'>
-                                <i class="bi bi-sliders me-1"></i> Configurar Permisos
-                            </button>
-                            <?php if ((int)$r['id'] !== 1): ?>
-                            <form action="" method="POST" onsubmit="return confirm('¿Seguro que desea eliminar este rol?');">
-                                <?= campoCSRF() ?>
-                                <input type="hidden" name="accion" value="eliminar_rol">
-                                <input type="hidden" name="id" value="<?= (int)$r['id'] ?>">
-                                <button type="submit" class="btn btn-sm btn-outline-danger rounded-circle" title="Eliminar rol">
-                                    <i class="bi bi-trash"></i>
-                                </button>
-                            </form>
-                            <?php endif; ?>
-                        </div>
-                    </div>
+            <a href="?fecha_filtro=<?= urlencode($diaActual) ?>" class="day-card text-decoration-none flex-fill p-2 border <?= $esSeleccionado ? 'border-primary border-2 bg-primary text-white shadow' : 'bg-body border-secondary-subtle text-body' ?>">
+                <span class="small fw-bold <?= $esSeleccionado ? 'text-white' : ($esHoy ? 'text-primary' : 'text-muted') ?>">
+                    <?= $nombreDia ?> <?= $esHoy ? '★' : '' ?>
+                </span>
+                <h6 class="mb-2 fw-bold <?= $esSeleccionado ? 'text-white' : '' ?>"><?= $fechaNum ?></h6>
+                <div style="min-height: 22px;">
+                    <?php if ($totalDia > 0): ?>
+                        <span class="badge rounded-pill <?= $esSeleccionado ? 'bg-white text-primary' : 'bg-primary-subtle text-primary border border-primary-subtle' ?>">
+                            <?= $totalDia ?> <?= $totalDia === 1 ? 'evento' : 'eventos' ?>
+                        </span>
+                    <?php else: ?>
+                        <span class="small <?= $esSeleccionado ? 'text-white-50' : 'text-muted opacity-75' ?>" style="font-size: 0.72rem;">Libre</span>
+                    <?php endif; ?>
                 </div>
-            </div>
-            <?php endforeach; ?>
+            </a>
+            <?php endfor; ?>
         </div>
     </div>
-
 </div>
 
-<!-- MODAL: CREAR / EDITAR CUENTA DE USUARIO -->
-<div class="modal fade" id="modalUsuario" tabindex="-1">
-    <div class="modal-dialog modal-dialog-centered">
-        <form action="" method="POST" class="modal-content border-0 shadow-lg">
+<!-- CUERPO PRINCIPAL: AGENDA DEL DÍA + PRÓXIMOS EVENTOS -->
+<div class="row g-4 align-items-start">
+    <div class="col-lg-8">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <h5 class="fw-bold mb-0">
+                <i class="bi bi-list-task me-2 text-primary"></i>Agenda: <?= htmlspecialchars($fechaBonita) ?>
+            </h5>
+            <span class="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill px-3 py-1">
+                <?= count($eventos) ?> <?= count($eventos) === 1 ? 'actividad' : 'actividades' ?>
+            </span>
+        </div>
+
+        <?php if (!empty($eventos)): ?>
+            <div class="d-flex flex-column gap-3">
+                <?php foreach ($eventos as $ev):
+                    $evId          = (int)$ev['id'];
+                    $participantes = $participantesPorEvento[$evId] ?? [];
+                    $docsEv        = $docsPorEvento[$evId] ?? [];
+                    $payloadEdit   = [
+                        'id'            => $evId,
+                        'fecha'         => $ev['fecha'],
+                        'hora_inicio'   => substr($ev['hora_inicio'], 0, 5),
+                        'hora_fin'      => substr($ev['hora_fin'], 0, 5),
+                        'titulo'        => $ev['titulo'],
+                        'descripcion'   => $ev['descripcion'] ?? '',
+                        'participantes' => array_map(fn($p) => [
+                            'id'     => (int)$p['personal_id'],
+                            'nombre' => $p['apellidos'] . ', ' . $p['nombres'],
+                            'cedula' => $p['cedula'],
+                            'rol'    => $p['rol_participacion']
+                        ], $participantes)
+                    ];
+                ?>
+                <div class="card border-0 shadow-sm rounded-4 crono-event-card">
+                    <div class="card-body p-4">
+                        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+                            <div>
+                                <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                                    <span class="badge bg-primary text-white rounded-pill px-3 py-1">
+                                        <i class="bi bi-clock-fill me-1"></i>
+                                        <?= date('h:i A', strtotime($ev['hora_inicio'])) ?> – <?= date('h:i A', strtotime($ev['hora_fin'])) ?>
+                                    </span>
+                                    <?php if (!empty($ev['creador_nombre'])): ?>
+                                        <small class="text-muted"><i class="bi bi-person-circle me-1"></i>Por: <?= htmlspecialchars($ev['creador_nombre']) ?></small>
+                                    <?php endif; ?>
+                                </div>
+                                <h5 class="fw-bold mb-1"><?= htmlspecialchars($ev['titulo']) ?></h5>
+                            </div>
+
+                            <?php if ($puedeEditar || $puedeEliminar): ?>
+                            <div class="d-flex align-items-center gap-1">
+                                <?php if ($puedeEditar): ?>
+                                <button type="button" class="btn btn-sm btn-icon-theme text-warning rounded-circle"
+                                        onclick="cargarEdicionCronograma(this)"
+                                        data-evento="<?= htmlspecialchars(json_encode($payloadEdit, JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8') ?>"
+                                        title="Editar actividad">
+                                    <i class="bi bi-pencil"></i>
+                                </button>
+                                <?php endif; ?>
+                                <?php if ($puedeEliminar): ?>
+                                <form action="" method="POST" class="d-inline" onsubmit="return confirm('¿Seguro que desea eliminar esta actividad del cronograma?');">
+                                    <?= campoCSRF() ?>
+                                    <input type="hidden" name="accion" value="eliminar">
+                                    <input type="hidden" name="id" value="<?= $evId ?>">
+                                    <input type="hidden" name="fecha_filtro" value="<?= htmlspecialchars($fechaFiltro) ?>">
+                                    <button type="submit" class="btn btn-sm btn-icon-theme text-danger rounded-circle" title="Eliminar actividad">
+                                        <i class="bi bi-trash"></i>
+                                    </button>
+                                </form>
+                                <?php endif; ?>
+                            </div>
+                            <?php endif; ?>
+                        </div>
+
+                        <?php if (!empty($ev['descripcion'])): ?>
+                            <p class="text-muted small mb-3" style="white-space: pre-line;"><?= htmlspecialchars($ev['descripcion']) ?></p>
+                        <?php endif; ?>
+
+                        <!-- Participantes vinculados con su rol individual -->
+                        <div class="pt-2 border-top">
+                            <div class="small fw-bold text-secondary mb-2">
+                                <i class="bi bi-people-fill me-1 text-primary"></i>Personal Convocado (<?= count($participantes) ?>):
+                            </div>
+                            <?php if (!empty($participantes)): ?>
+                                <div class="d-flex flex-wrap gap-1">
+                                    <?php foreach ($participantes as $part):
+                                        $rolTxt = $part['rol_participacion'] ?: 'Asistente';
+                                        $rolKey = mb_strtolower($rolTxt, 'UTF-8');
+                                        $colorClave = $mapaRolesPorNombreLower[$rolKey]['color_badge'] ?? 'secondary';
+                                        $badgeRol = $coloresRolesMapa[$colorClave] ?? $coloresRolesMapa['secondary'];
+                                    ?>
+                                        <span class="badge <?= $badgeRol ?> rounded-pill px-2 py-1 fw-medium">
+                                            <?= htmlspecialchars($part['apellidos'] . ', ' . $part['nombres']) ?>
+                                            <span class="opacity-75 ms-1">· <?= htmlspecialchars($rolTxt) ?></span>
+                                        </span>
+                                    <?php endforeach; ?>
+                                </div>
+                            <?php else: ?>
+                                <span class="small text-muted">Sin participantes específicos vinculados.</span>
+                            <?php endif; ?>
+                        </div>
+
+                        <!-- Documentos vinculados al evento -->
+                        <?php if (!empty($docsEv)): ?>
+                        <div class="pt-2 mt-2 border-top">
+                            <div class="small fw-bold text-secondary mb-1">
+                                <i class="bi bi-paperclip me-1 text-warning-emphasis"></i>Documentos Asociados:
+                            </div>
+                            <div class="d-flex flex-wrap gap-1">
+                                <?php foreach ($docsEv as $doc): ?>
+                                    <a href="<?= $verDocumentos ? ('documentos.php?q=' . urlencode($doc['codigo_archivo'])) : htmlspecialchars($doc['ruta_archivo']) ?>"
+                                       <?= $verDocumentos ? '' : 'target="_blank" rel="noopener noreferrer"' ?>
+                                       class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle text-decoration-none rounded-pill px-2 py-1">
+                                        <i class="bi bi-file-earmark-text me-1"></i>[<?= htmlspecialchars($doc['clave']) ?>] <?= htmlspecialchars($doc['nombre_original']) ?>
+                                    </a>
+                                <?php endforeach; ?>
+                            </div>
+                        </div>
+                        <?php endif; ?>
+                    </div>
+                </div>
+                <?php endforeach; ?>
+            </div>
+        <?php else: ?>
+            <div class="card border-0 shadow-sm rounded-4">
+                <div class="card-body text-center text-muted py-5">
+                    <i class="bi bi-calendar2-check fs-1 opacity-25 d-block mb-3"></i>
+                    <h5 class="fw-bold">Agenda Despejada</h5>
+                    <p class="small mb-3">No hay actividades programadas para el <?= date('d/m/Y', strtotime($fechaFiltro)) ?>.</p>
+                    <?php if ($puedeCrear): ?>
+                    <button type="button" class="btn btn-outline-primary btn-sm rounded-pill px-4 fw-bold" data-bs-toggle="modal" data-bs-target="#modalRegistro" onclick="limpiarModalCronograma()">
+                        <i class="bi bi-plus-lg me-1"></i> Programar Actividad en esta Fecha
+                    </button>
+                    <?php endif; ?>
+                </div>
+            </div>
+        <?php endif; ?>
+    </div>
+
+    <!-- COLUMNA DERECHA: PRÓXIMOS EVENTOS -->
+    <div class="col-lg-4">
+        <div class="card border-0 shadow-sm rounded-4">
+            <div class="card-header bg-transparent border-0 pt-3 pb-2">
+                <h6 class="fw-bold mb-0"><i class="bi bi-calendar2-week-fill me-2 text-warning"></i>Próximas Actividades</h6>
+            </div>
+            <div class="card-body pt-0">
+                <?php if (!empty($proximosEventos)): ?>
+                    <div class="list-group list-group-flush">
+                        <?php foreach ($proximosEventos as $pe):
+                            $esMisma = ($pe['fecha'] === $fechaFiltro);
+                        ?>
+                        <a href="?fecha_filtro=<?= urlencode($pe['fecha']) ?>" class="list-group-item list-group-item-action px-2 py-2 border-0 rounded-3 mb-1 <?= $esMisma ? 'bg-primary-subtle' : '' ?>">
+                            <div class="d-flex justify-content-between align-items-center mb-1">
+                                <strong class="small text-truncate me-2"><?= htmlspecialchars($pe['titulo']) ?></strong>
+                                <span class="badge bg-warning-subtle text-warning-emphasis border"><?= date('d/m', strtotime($pe['fecha'])) ?></span>
+                            </div>
+                            <div class="d-flex justify-content-between small text-muted">
+                                <span><i class="bi bi-clock me-1"></i><?= date('h:i A', strtotime($pe['hora_inicio'])) ?></span>
+                                <span><i class="bi bi-people me-1"></i><?= (int)$pe['total_part'] ?></span>
+                            </div>
+                        </a>
+                        <?php endforeach; ?>
+                    </div>
+                <?php else: ?>
+                    <div class="text-center text-muted py-4 small">
+                        <i class="bi bi-cup-hot fs-2 opacity-25 d-block mb-1"></i>
+                        No hay actividades futuras registradas.
+                    </div>
+                <?php endif; ?>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL: CREAR / EDITAR ACTIVIDAD CON ROLES INDIVIDUALES -->
+<?php if ($puedeCrear || $puedeEditar): ?>
+<div class="modal fade" id="modalRegistro" tabindex="-1">
+    <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+        <form action="" method="POST" class="modal-content border-0 shadow-lg" id="formCronograma">
             <div class="modal-header bg-primary text-white">
-                <h5 class="modal-title fw-bold" id="usrModalTitulo"><i class="bi bi-person-plus-fill me-2"></i>Nueva Cuenta de Usuario</h5>
+                <h5 class="modal-title fw-bold" id="cronoModalTitulo"><i class="bi bi-calendar-plus me-2"></i>Nueva Actividad Institucional</h5>
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
             </div>
             <div class="modal-body bg-body-tertiary">
                 <?= campoCSRF() ?>
-                <input type="hidden" name="accion" id="usr_accion" value="crear_usuario">
-                <input type="hidden" name="id" id="usr_id">
+                <input type="hidden" name="accion" id="crono_accion" value="crear">
+                <input type="hidden" name="id" id="crono_id">
+                <input type="hidden" name="participantes_json" id="crono_participantes_json" value="[]">
+
+                <div class="row g-3 mb-3">
+                    <div class="col-md-5">
+                        <label class="form-label small fw-bold">Título de la Actividad</label>
+                        <input type="text" name="titulo" id="crono_titulo" class="form-control shadow-sm" maxlength="150" placeholder="Ej: Consejo Técnico Docente" required>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-bold">Fecha</label>
+                        <input type="date" name="fecha" id="crono_fecha" class="form-control shadow-sm" value="<?= htmlspecialchars($fechaFiltro) ?>" required>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-bold">Hora Inicio</label>
+                        <input type="time" name="hora_inicio" id="crono_hora_inicio" class="form-control shadow-sm" required>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-bold">Hora Fin</label>
+                        <input type="time" name="hora_fin" id="crono_hora_fin" class="form-control shadow-sm" required>
+                    </div>
+                </div>
 
                 <div class="mb-3">
-                    <label class="form-label small fw-bold">Nombre de Usuario (Para ingresar)</label>
-                    <input type="text" name="nombre" id="usr_nombre" class="form-control" minlength="3" maxlength="100" placeholder="Ej: secretaria_ana" required>
+                    <label class="form-label small fw-bold">Descripción / Notas</label>
+                    <textarea name="descripcion" id="crono_descripcion" class="form-control shadow-sm" rows="2" placeholder="Puntos a tratar, lugar o indicaciones..."></textarea>
                 </div>
-                <div class="mb-3">
-                    <label class="form-label small fw-bold">Contraseña <span id="usr_pass_hint" class="text-muted fw-normal d-none">(dejar vacío para conservar actual)</span></label>
-                    <input type="password" name="password" id="usr_password" class="form-control" minlength="6" placeholder="Mínimo 6 caracteres" required>
-                </div>
-                <div class="mb-3">
-                    <label class="form-label small fw-bold">Rol Asignado</label>
-                    <select name="rol_id" id="usr_rol_id" class="form-select fw-bold" required>
-                        <option value="">Seleccione un rol...</option>
-                        <?php foreach ($roles as $r): ?>
-                            <option value="<?= (int)$r['id'] ?>"><?= htmlspecialchars($r['nombre_rol']) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-                <div class="form-check form-switch">
-                    <input class="form-check-input" type="checkbox" name="activo" id="usr_activo" checked style="cursor:pointer;">
-                    <label class="form-check-label small fw-bold" for="usr_activo">Cuenta Activa (Permitir ingreso)</label>
+
+                <!-- GESTOR DE PARTICIPANTES CON ROL INDIVIDUAL + ROLES RÁPIDOS -->
+                <div class="card border-0 shadow-sm">
+                    <div class="card-body">
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 pb-2 border-bottom">
+                            <div>
+                                <h6 class="fw-bold text-primary mb-0"><i class="bi bi-people-fill me-1"></i>Participantes y Rol Individual</h6>
+                                <small class="text-muted">Agrega trabajadores y asigna un rol específico a cada uno.</small>
+                            </div>
+                            <div class="d-flex flex-wrap align-items-center gap-2">
+                                <div class="input-group input-group-sm" style="width: auto;">
+                                    <span class="input-group-text bg-body">Rol al añadir:</span>
+                                    <select id="cronoRolDefecto" class="form-select form-select-sm fw-bold">
+                                        <?php foreach ($rolesDisponibles as $rd): ?>
+                                            <option value="<?= htmlspecialchars($rd['nombre']) ?>" <?= $rd['nombre'] === 'Asistente' ? 'selected' : '' ?>>
+                                                <?= htmlspecialchars($rd['nombre']) ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                    <button type="button" class="btn btn-outline-success fw-bold" onclick="abrirModalRolRapido()" title="Crear nuevo rol rápido">
+                                        <i class="bi bi-plus-lg"></i> Rol Rápido
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="row g-3">
+                            <!-- COLUMNA IZQUIERDA: BUSCAR Y AÑADIR TRABAJADORES -->
+                            <div class="col-lg-5">
+                                <label class="form-label small fw-bold text-secondary mb-1">1. Seleccionar Trabajadores</label>
+                                <div class="row g-1 mb-2">
+                                    <div class="col-7">
+                                        <input type="text" id="cronoFiltroPart" class="form-control form-control-sm" placeholder="Nombre, cédula o cargo...">
+                                    </div>
+                                    <div class="col-5">
+                                        <select id="cronoFiltroCat" class="form-select form-select-sm">
+                                            <option value="0">Todas las áreas</option>
+                                            <option value="1">Docente</option>
+                                            <option value="2">Administrativo</option>
+                                            <option value="3">Obrero</option>
+                                        </select>
+                                    </div>
+                                </div>
+
+                                <div class="list-group crono-picker-box border rounded-3 bg-body" id="cronoListaDisponibles"></div>
+                            </div>
+
+                            <!-- COLUMNA DERECHA: CONVOCADOS CON SU ROL INDIVIDUAL -->
+                            <div class="col-lg-7">
+                                <div class="d-flex justify-content-between align-items-center mb-1">
+                                    <label class="form-label small fw-bold text-success mb-0">
+                                        2. Convocados al Evento <span class="badge bg-primary-subtle text-primary ms-1" id="cronoContPart">0 seleccionados</span>
+                                    </label>
+                                    <button type="button" class="btn btn-link btn-sm text-danger text-decoration-none p-0" onclick="limpiarSeleccionParticipantes()">Quitar todos</button>
+                                </div>
+
+                                <div class="crono-assigned-box border rounded-3 bg-body p-2 d-flex flex-column gap-2" id="cronoListaAsignados"></div>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
             <div class="modal-footer bg-body border-top">
-                <button type="submit" class="btn btn-primary w-100 fw-bold">Guardar Usuario</button>
+                <button type="submit" class="btn btn-primary w-100 fw-bold">Guardar Actividad y Participantes</button>
             </div>
         </form>
     </div>
 </div>
 
-<!-- MODAL: CREAR / EDITAR ROL CON PERMISOS POR PANTALLA -->
-<div class="modal fade" id="modalRol" tabindex="-1">
-    <div class="modal-dialog modal-xl modal-dialog-scrollable">
-        <form action="" method="POST" class="modal-content border-0 shadow-lg">
-            <div class="modal-header bg-dark text-white">
-                <h5 class="modal-title fw-bold" id="rolModalTitulo"><i class="bi bi-shield-plus me-2 text-info"></i>Configurar Rol y Permisos</h5>
+<!-- MODAL SECUNDARIO: CREAR / GESTIONAR ROLES RÁPIDOS DE PARTICIPACIÓN -->
+<div class="modal fade" id="modalQuickAddRol" tabindex="-1" style="z-index: 1065;">
+    <div class="modal-dialog modal-dialog-centered modal-sm">
+        <div class="modal-content border-0 shadow-lg">
+            <div class="modal-header bg-success text-white py-2">
+                <h6 class="modal-title fw-bold"><i class="bi bi-person-badge-fill me-2"></i>Nuevo Rol Rápido</h6>
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
             </div>
-            <div class="modal-body bg-body-tertiary p-4">
-                <?= campoCSRF() ?>
-                <input type="hidden" name="accion" id="rol_accion" value="crear_rol">
-                <input type="hidden" name="id" id="rol_id">
-
-                <div class="card border-0 shadow-sm mb-4">
-                    <div class="card-body">
-                        <div class="row g-3">
-                            <div class="col-md-4">
-                                <label class="form-label small fw-bold">Nombre del Rol</label>
-                                <input type="text" name="nombre_rol" id="rol_nombre" class="form-control fw-bold" maxlength="50" placeholder="Ej: Coordinador Docente" required>
-                            </div>
-                            <div class="col-md-8">
-                                <label class="form-label small fw-bold">Descripción de Responsabilidades</label>
-                                <input type="text" name="descripcion" id="rol_descripcion" class="form-control" maxlength="255" placeholder="Ej: Puede gestionar docentes y asistencias sin borrar registros">
-                            </div>
-                        </div>
-                    </div>
+            <div class="modal-body bg-body-tertiary">
+                <div class="mb-2">
+                    <label class="form-label small fw-bold text-muted">Nombre del Rol en la Actividad</label>
+                    <input type="text" id="quick_nombre_rol" class="form-control form-control-sm" maxlength="60" placeholder="Ej: Moderador, Relator, Secretario...">
                 </div>
-
-                <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
-                    <div>
-                        <h6 class="fw-bold mb-0 text-primary"><i class="bi bi-grid-3x3-gap-fill me-2"></i>Permisos por Sección y Pantalla</h6>
-                        <small class="text-muted">Solo se muestran las acciones válidas para cada pantalla. La gestión de Usuarios y Roles es exclusiva del SuperAdmin.</small>
-                    </div>
-                    <div class="d-flex gap-2">
-                        <button type="button" class="btn btn-sm btn-outline-success fw-bold rounded-pill px-3" onclick="aplicarPresetMatriz('todo')">Marcar Todo</button>
-                        <button type="button" class="btn btn-sm btn-outline-info fw-bold rounded-pill px-3" onclick="aplicarPresetMatriz('lectura')">Solo Lectura</button>
-                        <button type="button" class="btn btn-sm btn-outline-danger fw-bold rounded-pill px-3" onclick="aplicarPresetMatriz('limpiar')">Limpiar</button>
-                    </div>
+                <div class="mb-3">
+                    <label class="form-label small fw-bold text-muted">Color de Insignia</label>
+                    <select id="quick_color_rol" class="form-select form-select-sm fw-bold">
+                        <option value="primary">🔵 Azul (Principal)</option>
+                        <option value="info">🩵 Celeste (Informativo)</option>
+                        <option value="success">🟢 Verde (Coordinación)</option>
+                        <option value="warning">🟡 Amarillo (Apoyo)</option>
+                        <option value="danger">🔴 Rojo (Especial)</option>
+                        <option value="secondary" selected>⚫ Gris (Estándar)</option>
+                    </select>
                 </div>
+                <button type="button" class="btn btn-success btn-sm w-100 fw-bold mb-3" id="btnGuardarQuickRol" onclick="guardarRolRapido()">
+                    <i class="bi bi-check-lg me-1"></i> Guardar y Usar Rol
+                </button>
 
-                <?php foreach ($modulosCat as $mod): 
-                    $vistasDelMod = $vistasAgrupadas[$mod['id']] ?? [];
-                ?>
-                <div class="card border-0 shadow-sm mb-3 overflow-hidden modulo-card-matriz" data-modulo-id="<?= (int)$mod['id'] ?>">
-                    <div class="card-header bg-body d-flex flex-wrap justify-content-between align-items-center py-3 px-3 border-bottom">
-                        <div class="form-check form-switch m-0">
-                            <input class="form-check-input chk-modulo-habilitado" type="checkbox" name="modulos_habilitados[]" value="<?= (int)$mod['id'] ?>" id="mod_hab_<?= (int)$mod['id'] ?>" style="cursor:pointer;" onchange="toggleModuloMatriz(<?= (int)$mod['id'] ?>, this.checked)">
-                            <label class="form-check-label fw-bold fs-6 ms-1" for="mod_hab_<?= (int)$mod['id'] ?>" style="cursor:pointer;">
-                                <i class="bi <?= htmlspecialchars($mod['icono']) ?> text-primary me-1"></i> Bloque: <?= htmlspecialchars($mod['nombre_modulo']) ?>
-                            </label>
-                        </div>
-                        <div class="btn-group btn-group-sm">
-                            <button type="button" class="btn btn-outline-secondary" onclick="marcarModuloCompleto(<?= (int)$mod['id'] ?>, true)">Todo el bloque</button>
-                            <button type="button" class="btn btn-outline-secondary" onclick="marcarModuloCompleto(<?= (int)$mod['id'] ?>, false)">Solo ver</button>
-                        </div>
-                    </div>
-                    <div class="table-responsive">
-                        <table class="table table-hover table-sm mb-0 align-middle">
-                            <thead class="table-light text-secondary">
-                                <tr>
-                                    <th class="ps-4" style="min-width: 260px;">Pantalla / Función</th>
-                                    <?php foreach ($permisosCat as $perm): ?>
-                                        <th class="text-center" style="width: 105px;"><?= htmlspecialchars($perm['nombre_permiso']) ?></th>
-                                    <?php endforeach; ?>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <?php foreach ($vistasDelMod as $v): 
-                                    $regla = $reglasVistas[$v['ruta_acceso']] ?? ['desc' => '', 'perms' => ['LEER', 'CREAR', 'EDITAR', 'ELIMINAR']];
-                                    $permsValidos = $regla['perms'];
-                                ?>
-                                <tr>
-                                    <td class="ps-4 py-2">
-                                        <div class="fw-bold small"><i class="bi <?= htmlspecialchars($v['descripcion'] ?: 'bi-window') ?> me-2 text-primary"></i><?= htmlspecialchars($v['nombre_vista']) ?></div>
-                                        <?php if (!empty($regla['desc'])): ?>
-                                            <small class="text-muted" style="font-size: 0.74rem;"><?= htmlspecialchars($regla['desc']) ?></small>
-                                        <?php endif; ?>
-                                    </td>
-                                    <?php foreach ($permisosCat as $perm): 
-                                        $aplica = in_array($perm['nombre_permiso'], $permsValidos);
-                                    ?>
-                                        <td class="text-center">
-                                            <?php if ($aplica): ?>
-                                                <input class="form-check-input chk-permiso-vista"
-                                                       type="checkbox"
-                                                       name="permisos_vista[<?= (int)$v['id'] ?>][]"
-                                                       value="<?= (int)$perm['id'] ?>"
-                                                       data-modulo="<?= (int)$mod['id'] ?>"
-                                                       data-vista="<?= (int)$v['id'] ?>"
-                                                       data-permiso-nombre="<?= htmlspecialchars($perm['nombre_permiso']) ?>"
-                                                       style="cursor:pointer;"
-                                                       onchange="onCambioPermisoVista(this)">
-                                            <?php else: ?>
-                                                <span class="text-muted opacity-50">—</span>
-                                            <?php endif; ?>
-                                        </td>
-                                    <?php endforeach; ?>
-                                </tr>
-                                <?php endforeach; ?>
-                            </tbody>
-                        </table>
-                    </div>
+                <div class="border-top pt-2">
+                    <div class="small fw-bold text-muted mb-1">Roles creados rápidamente:</div>
+                    <div id="listaRolesRapidosCustom" class="d-flex flex-column gap-1" style="max-height: 120px; overflow-y: auto;"></div>
                 </div>
-                <?php endforeach; ?>
-
             </div>
-            <div class="modal-footer bg-body border-top">
-                <button type="submit" class="btn btn-primary w-100 fw-bold py-2">Guardar Rol y Permisos</button>
-            </div>
-        </form>
+        </div>
     </div>
 </div>
+<?php endif; ?>
 
 <script>
-const SESION_ACTUAL_UID = <?= (int)($_SESSION['admin_id'] ?? 0) ?>;
+const FECHA_CRONO_ACTUAL = <?= json_encode($fechaFiltro) ?>;
+const PERSONAL_ACTIVO_CRONO = <?= json_encode($personalActivo, JSON_UNESCAPED_UNICODE) ?>;
+const PUEDE_ELIMINAR_ROL_CRONO = <?= $puedeEliminar ? 'true' : 'false' ?>;
+let ROLES_DISPONIBLES_CRONO = <?= json_encode($rolesDisponibles, JSON_UNESCAPED_UNICODE) ?>;
+let participantesSeleccionados = [];
 
-function limpiarModalUsuario() {
-    document.getElementById('usrModalTitulo').innerHTML = '<i class="bi bi-person-plus-fill me-2"></i>Nueva Cuenta de Usuario';
-    document.getElementById('usr_accion').value = 'crear_usuario';
-    document.getElementById('usr_id').value = '';
-    document.getElementById('usr_nombre').value = '';
-    document.getElementById('usr_password').value = '';
-    document.getElementById('usr_password').required = true;
-    document.getElementById('usr_pass_hint').classList.add('d-none');
-    document.getElementById('usr_rol_id').value = '';
-    document.getElementById('usr_rol_id').disabled = false;
-    document.getElementById('usr_activo').checked = true;
-    document.getElementById('usr_activo').disabled = false;
-}
+const COLORES_ROLES_MAPA = {
+    primary:   'bg-primary-subtle text-primary border border-primary-subtle',
+    info:      'bg-info-subtle text-info-emphasis border border-info-subtle',
+    success:   'bg-success-subtle text-success border border-success-subtle',
+    warning:   'bg-warning-subtle text-warning-emphasis border border-warning-subtle',
+    danger:    'bg-danger-subtle text-danger border border-danger-subtle',
+    secondary: 'bg-body-secondary text-body border'
+};
 
-function editarUsuario(u) {
-    document.getElementById('usrModalTitulo').innerHTML = '<i class="bi bi-pencil-square me-2"></i>Editar Cuenta de Usuario';
-    document.getElementById('usr_accion').value = 'editar_usuario';
-    document.getElementById('usr_id').value = u.id;
-    document.getElementById('usr_nombre').value = u.nombre;
-    document.getElementById('usr_password').value = '';
-    document.getElementById('usr_password').required = false;
-    document.getElementById('usr_pass_hint').classList.remove('d-none');
-    document.getElementById('usr_rol_id').value = u.rol_id || '';
-    document.getElementById('usr_activo').checked = (parseInt(u.activo) === 1);
-
-    const esProtegido = (parseInt(u.id) === 1 || parseInt(u.id) === SESION_ACTUAL_UID);
-    document.getElementById('usr_activo').disabled = esProtegido;
-    new bootstrap.Modal(document.getElementById('modalUsuario')).show();
-}
-
-function limpiarModalRol() {
-    document.getElementById('rolModalTitulo').innerHTML = '<i class="bi bi-shield-plus me-2 text-info"></i>Nuevo Rol y Permisos';
-    document.getElementById('rol_accion').value = 'crear_rol';
-    document.getElementById('rol_id').value = '';
-    document.getElementById('rol_nombre').value = '';
-    document.getElementById('rol_nombre').readOnly = false;
-    document.getElementById('rol_descripcion').value = '';
-    aplicarPresetMatriz('limpiar');
-}
-
-function editarRol(r) {
-    document.getElementById('rolModalTitulo').innerHTML = '<i class="bi bi-sliders me-2 text-info"></i>Configurar Permisos: ' + r.nombre_rol;
-    document.getElementById('rol_accion').value = 'editar_rol';
-    document.getElementById('rol_id').value = r.id;
-    document.getElementById('rol_nombre').value = r.nombre_rol;
-    document.getElementById('rol_nombre').readOnly = (parseInt(r.id) === 1);
-    document.getElementById('rol_descripcion').value = r.descripcion || '';
-
-    aplicarPresetMatriz('limpiar');
-
-    (r.modulos || []).forEach(mId => {
-        const chkMod = document.getElementById('mod_hab_' + mId);
-        if (chkMod) chkMod.checked = true;
-    });
-
-    if (r.permisos) {
-        Object.keys(r.permisos).forEach(vId => {
-            (r.permisos[vId] || []).forEach(pId => {
-                const chk = document.querySelector(`.chk-permiso-vista[data-vista="${vId}"][value="${pId}"]`);
-                if (chk) chk.checked = true;
-            });
-        });
+function sincronizarJsonParticipantes(dispararEvento = true) {
+    const inp = document.getElementById('crono_participantes_json');
+    if (!inp) return;
+    inp.value = JSON.stringify(participantesSeleccionados.map(p => ({ id: p.id, rol: p.rol })));
+    if (dispararEvento) {
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
     }
-
-    new bootstrap.Modal(document.getElementById('modalRol')).show();
 }
 
-function onCambioPermisoVista(chk) {
-    const mId = chk.dataset.modulo;
-    const vId = chk.dataset.vista;
-    const pNom = chk.dataset.permisoNombre;
+function actualizarContadorParticipantes() {
+    const bdg = document.getElementById('cronoContPart');
+    if (!bdg) return;
+    const count = participantesSeleccionados.length;
+    bdg.innerText = count === 1 ? '1 seleccionado' : `${count} seleccionados`;
+}
 
-    if (chk.checked) {
-        const chkMod = document.getElementById('mod_hab_' + mId);
-        if (chkMod) chkMod.checked = true;
-        if (pNom !== 'LEER') {
-            const chkLeer = document.querySelector(`.chk-permiso-vista[data-vista="${vId}"][data-permiso-nombre="LEER"]`);
-            if (chkLeer) chkLeer.checked = true;
+function renderizarDisponiblesCronograma() {
+    const cont = document.getElementById('cronoListaDisponibles');
+    if (!cont) return;
+
+    const q = (document.getElementById('cronoFiltroPart')?.value || '').trim().toLowerCase();
+    const cat = parseInt(document.getElementById('cronoFiltroCat')?.value || '0', 10);
+    const idsAgregados = new Set(participantesSeleccionados.map(p => Number(p.id)));
+
+    const filtrados = PERSONAL_ACTIVO_CRONO.filter(p => {
+        if (cat > 0 && Number(p.tipo_id) !== cat) return false;
+        if (q) {
+            const txt = `${p.apellidos} ${p.nombres} ${p.cedula} ${p.cargo}`.toLowerCase();
+            if (!txt.includes(q)) return false;
         }
-    } else if (pNom === 'LEER') {
-        document.querySelectorAll(`.chk-permiso-vista[data-vista="${vId}"]`).forEach(c => c.checked = false);
-    }
-}
+        return true;
+    });
 
-function toggleModuloMatriz(mId, activo) {
-    if (!activo) {
-        document.querySelectorAll(`.chk-permiso-vista[data-modulo="${mId}"]`).forEach(c => c.checked = false);
+    cont.innerHTML = '';
+    if (filtrados.length === 0) {
+        cont.innerHTML = '<div class="p-3 text-center small text-muted">No hay trabajadores que coincidan.</div>';
+        return;
     }
-}
 
-function marcarModuloCompleto(mId, todo) {
-    const chkMod = document.getElementById('mod_hab_' + mId);
-    if (chkMod) chkMod.checked = true;
-    document.querySelectorAll(`.chk-permiso-vista[data-modulo="${mId}"]`).forEach(c => {
-        c.checked = todo ? true : (c.dataset.permisoNombre === 'LEER');
+    filtrados.forEach(p => {
+        const yaEsta = idsAgregados.has(Number(p.id));
+        const row = document.createElement('div');
+        row.className = 'list-group-item d-flex justify-content-between align-items-center gap-2 py-2 px-2 crono-worker-item';
+
+        const info = document.createElement('div');
+        info.className = 'text-truncate';
+        const nom = document.createElement('div');
+        nom.className = 'small fw-bold text-truncate';
+        nom.textContent = `${p.apellidos}, ${p.nombres}`;
+        const sub = document.createElement('small');
+        sub.className = 'text-muted d-block text-truncate';
+        sub.style.fontSize = '0.72rem';
+        sub.textContent = `V-${p.cedula} · ${p.cargo}`;
+        info.appendChild(nom);
+        info.appendChild(sub);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = yaEsta
+            ? 'btn btn-sm btn-success rounded-pill px-2 py-0 text-nowrap disabled'
+            : 'btn btn-sm btn-outline-primary rounded-pill px-2 py-0 text-nowrap fw-bold';
+        btn.innerHTML = yaEsta ? '<i class="bi bi-check-lg"></i>' : '<i class="bi bi-plus-lg me-1"></i>Agregar';
+        if (!yaEsta) {
+            btn.addEventListener('click', () => agregarParticipanteCrono(p));
+        }
+
+        row.appendChild(info);
+        row.appendChild(btn);
+        cont.appendChild(row);
     });
 }
 
-function aplicarPresetMatriz(modo) {
-    if (modo === 'limpiar') {
-        document.querySelectorAll('.chk-modulo-habilitado, .chk-permiso-vista').forEach(c => c.checked = false);
-    } else if (modo === 'lectura') {
-        document.querySelectorAll('.chk-modulo-habilitado').forEach(c => c.checked = true);
-        document.querySelectorAll('.chk-permiso-vista').forEach(c => c.checked = (c.dataset.permisoNombre === 'LEER'));
-    } else if (modo === 'todo') {
-        document.querySelectorAll('.chk-modulo-habilitado, .chk-permiso-vista').forEach(c => c.checked = true);
+function renderizarAsignadosCronograma() {
+    const cont = document.getElementById('cronoListaAsignados');
+    if (!cont) return;
+
+    actualizarContadorParticipantes();
+    cont.innerHTML = '';
+
+    if (participantesSeleccionados.length === 0) {
+        cont.innerHTML = `
+            <div class="text-center text-muted py-4 small">
+                <i class="bi bi-person-plus fs-3 opacity-25 d-block mb-1"></i>
+                Haz clic en <strong>+ Agregar</strong> en la lista izquierda para convocar participantes y asignarles un rol individual.
+            </div>
+        `;
+        return;
+    }
+
+    participantesSeleccionados.forEach(part => {
+        const item = document.createElement('div');
+        item.className = 'd-flex flex-wrap flex-sm-nowrap justify-content-between align-items-center gap-2 p-2 rounded-3 bg-body-tertiary border';
+
+        const info = document.createElement('div');
+        info.className = 'flex-grow-1 text-truncate';
+        info.style.minWidth = '140px';
+
+        const nom = document.createElement('div');
+        nom.className = 'small fw-bold text-truncate';
+        nom.textContent = part.nombre;
+        if (part.inactivo) {
+            const bdg = document.createElement('span');
+            bdg.className = 'badge bg-secondary ms-1';
+            bdg.textContent = 'No activo';
+            nom.appendChild(bdg);
+        }
+
+        const ced = document.createElement('small');
+        ced.className = 'text-muted';
+        ced.style.fontSize = '0.72rem';
+        ced.textContent = `V-${part.cedula || ''}`;
+
+        info.appendChild(nom);
+        info.appendChild(ced);
+
+        const controles = document.createElement('div');
+        controles.className = 'd-flex align-items-center gap-2';
+
+        const selRol = document.createElement('select');
+        selRol.className = 'form-select form-select-sm fw-semibold';
+        selRol.style.minWidth = '155px';
+        selRol.setAttribute('aria-label', 'Rol de ' + part.nombre);
+
+        let existeEnCat = false;
+        ROLES_DISPONIBLES_CRONO.forEach(r => {
+            const opt = new Option(r.nombre, r.nombre);
+            if (r.nombre.toLowerCase() === (part.rol || '').toLowerCase()) {
+                opt.selected = true;
+                existeEnCat = true;
+            }
+            selRol.add(opt);
+        });
+        if (!existeEnCat && part.rol) {
+            const optExtra = new Option(part.rol, part.rol, true, true);
+            selRol.add(optExtra);
+        }
+
+        selRol.addEventListener('change', () => {
+            part.rol = selRol.value;
+            sincronizarJsonParticipantes(true);
+        });
+
+        const btnDel = document.createElement('button');
+        btnDel.type = 'button';
+        btnDel.className = 'btn btn-sm btn-outline-danger rounded-circle';
+        btnDel.title = 'Quitar participante';
+        btnDel.innerHTML = '<i class="bi bi-x-lg"></i>';
+        btnDel.addEventListener('click', () => {
+            participantesSeleccionados = participantesSeleccionados.filter(x => Number(x.id) !== Number(part.id));
+            sincronizarJsonParticipantes(true);
+            renderizarAsignadosCronograma();
+            renderizarDisponiblesCronograma();
+        });
+
+        controles.appendChild(selRol);
+        controles.appendChild(btnDel);
+        item.appendChild(info);
+        item.appendChild(controles);
+        cont.appendChild(item);
+    });
+}
+
+function agregarParticipanteCrono(p) {
+    if (participantesSeleccionados.some(x => Number(x.id) === Number(p.id))) return;
+    const rolDefecto = document.getElementById('cronoRolDefecto')?.value || 'Asistente';
+    participantesSeleccionados.push({
+        id: Number(p.id),
+        nombre: `${p.apellidos}, ${p.nombres}`,
+        cedula: p.cedula,
+        rol: rolDefecto,
+        inactivo: false
+    });
+    sincronizarJsonParticipantes(true);
+    renderizarAsignadosCronograma();
+    renderizarDisponiblesCronograma();
+}
+
+function limpiarSeleccionParticipantes() {
+    participantesSeleccionados = [];
+    sincronizarJsonParticipantes(true);
+    renderizarAsignadosCronograma();
+    renderizarDisponiblesCronograma();
+}
+
+function refrescarSelectorRolDefecto(seleccionarNombre = null) {
+    const sel = document.getElementById('cronoRolDefecto');
+    if (!sel) return;
+    const valPrevio = seleccionarNombre || sel.value || 'Asistente';
+    sel.innerHTML = '';
+    ROLES_DISPONIBLES_CRONO.forEach(r => {
+        const opt = new Option(r.nombre, r.nombre);
+        if (r.nombre === valPrevio) opt.selected = true;
+        sel.add(opt);
+    });
+}
+
+function limpiarModalCronograma() {
+    if (!document.getElementById('crono_accion')) return;
+    document.getElementById('cronoModalTitulo').innerHTML = '<i class="bi bi-calendar-plus me-2"></i>Nueva Actividad Institucional';
+    document.getElementById('crono_accion').value = 'crear';
+    document.getElementById('crono_id').value = '';
+    document.getElementById('crono_titulo').value = '';
+    document.getElementById('crono_fecha').value = FECHA_CRONO_ACTUAL;
+    document.getElementById('crono_hora_inicio').value = '';
+    document.getElementById('crono_hora_fin').value = '';
+    document.getElementById('crono_descripcion').value = '';
+
+    const filtro = document.getElementById('cronoFiltroPart');
+    const fCat   = document.getElementById('cronoFiltroCat');
+    if (filtro) filtro.value = '';
+    if (fCat) fCat.value = '0';
+
+    participantesSeleccionados = [];
+    sincronizarJsonParticipantes(false);
+    renderizarAsignadosCronograma();
+    renderizarDisponiblesCronograma();
+}
+
+function cargarEdicionCronograma(btn) {
+    if (!document.getElementById('crono_accion')) return;
+    let ev = null;
+    try {
+        ev = JSON.parse(btn.getAttribute('data-evento'));
+    } catch (e) {
+        return;
+    }
+
+    document.getElementById('cronoModalTitulo').innerHTML = '<i class="bi bi-pencil-square me-2"></i>Editar Actividad';
+    document.getElementById('crono_accion').value = 'editar';
+    document.getElementById('crono_id').value = ev.id;
+    document.getElementById('crono_titulo').value = ev.titulo || '';
+    document.getElementById('crono_fecha').value = ev.fecha || FECHA_CRONO_ACTUAL;
+    document.getElementById('crono_hora_inicio').value = ev.hora_inicio || '';
+    document.getElementById('crono_hora_fin').value = ev.hora_fin || '';
+    document.getElementById('crono_descripcion').value = ev.descripcion || '';
+
+    const filtro = document.getElementById('cronoFiltroPart');
+    const fCat   = document.getElementById('cronoFiltroCat');
+    if (filtro) filtro.value = '';
+    if (fCat) fCat.value = '0';
+
+    const idsActivos = new Set(PERSONAL_ACTIVO_CRONO.map(p => Number(p.id)));
+    participantesSeleccionados = (ev.participantes || []).map(p => ({
+        id: Number(p.id),
+        nombre: p.nombre,
+        cedula: p.cedula,
+        rol: p.rol || 'Asistente',
+        inactivo: !idsActivos.has(Number(p.id))
+    }));
+
+    sincronizarJsonParticipantes(false);
+    renderizarAsignadosCronograma();
+    renderizarDisponiblesCronograma();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalRegistro')).show();
+}
+
+function abrirModalRolRapido() {
+    document.getElementById('quick_nombre_rol').value = '';
+    document.getElementById('quick_color_rol').value = 'secondary';
+    renderizarListaRolesCustom();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalQuickAddRol')).show();
+    setTimeout(() => document.getElementById('quick_nombre_rol')?.focus(), 200);
+}
+
+function renderizarListaRolesCustom() {
+    const cont = document.getElementById('listaRolesRapidosCustom');
+    if (!cont) return;
+    const customs = ROLES_DISPONIBLES_CRONO.filter(r => Number(r.es_sistema) !== 1);
+    cont.innerHTML = '';
+
+    if (customs.length === 0) {
+        cont.innerHTML = '<small class="text-muted">Aún no hay roles personalizados.</small>';
+        return;
+    }
+
+    customs.forEach(r => {
+        const row = document.createElement('div');
+        row.className = 'd-flex justify-content-between align-items-center bg-body px-2 py-1 rounded border';
+
+        const bdg = document.createElement('span');
+        bdg.className = 'badge rounded-pill ' + (COLORES_ROLES_MAPA[r.color_badge] || COLORES_ROLES_MAPA.secondary);
+        bdg.textContent = r.nombre;
+        row.appendChild(bdg);
+
+        if (PUEDE_ELIMINAR_ROL_CRONO) {
+            const btnDel = document.createElement('button');
+            btnDel.type = 'button';
+            btnDel.className = 'btn btn-sm p-0 text-danger border-0';
+            btnDel.title = 'Eliminar rol';
+            btnDel.innerHTML = '<i class="bi bi-trash"></i>';
+            btnDel.addEventListener('click', () => eliminarRolRapido(r.id));
+            row.appendChild(btnDel);
+        }
+        cont.appendChild(row);
+    });
+}
+
+async function guardarRolRapido() {
+    const nombre = document.getElementById('quick_nombre_rol')?.value.trim() || '';
+    const color  = document.getElementById('quick_color_rol')?.value || 'secondary';
+    const btn    = document.getElementById('btnGuardarQuickRol');
+
+    if (!nombre) {
+        alert('Escribe el nombre del nuevo rol.');
+        return;
+    }
+
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
+
+    try {
+        const fd = new FormData();
+        fd.append('csrf_token', window.CSRF_TOKEN || '');
+        fd.append('ajax_accion', 'crear_rol_rapido');
+        fd.append('nombre', nombre);
+        fd.append('color_badge', color);
+
+        const res = await fetch('cronograma.php', {
+            method: 'POST',
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            body: fd
+        });
+        const data = await res.json();
+
+        if (res.ok && data.success && data.rol) {
+            ROLES_DISPONIBLES_CRONO.push(data.rol);
+            refrescarSelectorRolDefecto(data.rol.nombre);
+            renderizarAsignadosCronograma();
+            renderizarListaRolesCustom();
+            bootstrap.Modal.getInstance(document.getElementById('modalQuickAddRol'))?.hide();
+        } else {
+            alert('Error: ' + (data.error || 'No se pudo guardar el rol.'));
+        }
+    } catch (err) {
+        alert('Error de conexión al guardar el rol rápido.');
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="bi bi-check-lg me-1"></i> Guardar y Usar Rol';
     }
 }
+
+async function eliminarRolRapido(id) {
+    if (!confirm('¿Eliminar este rol personalizado?')) return;
+    try {
+        const fd = new FormData();
+        fd.append('csrf_token', window.CSRF_TOKEN || '');
+        fd.append('ajax_accion', 'eliminar_rol_rapido');
+        fd.append('id', id);
+
+        const res = await fetch('cronograma.php', {
+            method: 'POST',
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            body: fd
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+            ROLES_DISPONIBLES_CRONO = ROLES_DISPONIBLES_CRONO.filter(r => Number(r.id) !== Number(id));
+            refrescarSelectorRolDefecto();
+            renderizarAsignadosCronograma();
+            renderizarListaRolesCustom();
+        } else {
+            alert(data.error || 'No se pudo eliminar el rol.');
+        }
+    } catch (err) {
+        alert('Error de conexión al eliminar el rol.');
+    }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    renderizarDisponiblesCronograma();
+    renderizarAsignadosCronograma();
+
+    document.getElementById('cronoFiltroPart')?.addEventListener('input', renderizarDisponiblesCronograma);
+    document.getElementById('cronoFiltroCat')?.addEventListener('change', renderizarDisponiblesCronograma);
+
+    // Mantener scroll del modal principal al cerrar el modal secundario de rol rápido
+    document.getElementById('modalQuickAddRol')?.addEventListener('hidden.bs.modal', () => {
+        if (document.getElementById('modalRegistro')?.classList.contains('show')) {
+            document.body.classList.add('modal-open');
+        }
+    });
+
+    // Reconstruir filas si footer.php restauró un borrador guardado con participantes_json
+    document.getElementById('modalRegistro')?.addEventListener('shown.bs.modal', () => {
+        setTimeout(() => {
+            const inpJson = document.getElementById('crono_participantes_json');
+            const accion  = document.getElementById('crono_accion')?.value;
+            if (!inpJson || accion !== 'crear') return;
+            try {
+                const arr = JSON.parse(inpJson.value || '[]');
+                if (Array.isArray(arr) && arr.length > 0 && participantesSeleccionados.length === 0) {
+                    const mapaPers = new Map(PERSONAL_ACTIVO_CRONO.map(p => [Number(p.id), p]));
+                    participantesSeleccionados = arr
+                        .filter(x => mapaPers.has(Number(x.id)))
+                        .map(x => {
+                            const p = mapaPers.get(Number(x.id));
+                            return {
+                                id: Number(p.id),
+                                nombre: `${p.apellidos}, ${p.nombres}`,
+                                cedula: p.cedula,
+                                rol: x.rol || 'Asistente',
+                                inactivo: false
+                            };
+                        });
+                    renderizarAsignadosCronograma();
+                    renderizarDisponiblesCronograma();
+                }
+            } catch (e) {}
+        }, 110);
+    });
+
+    document.getElementById('formCronograma')?.addEventListener('submit', function(e) {
+        const hIni = document.getElementById('crono_hora_inicio')?.value || '';
+        const hFin = document.getElementById('crono_hora_fin')?.value || '';
+        if (hIni && hFin && hFin <= hIni) {
+            e.preventDefault();
+            alert('La hora de finalización debe ser posterior a la hora de inicio.');
+            return;
+        }
+        sincronizarJsonParticipantes(false);
+    });
+});
 </script>
 
 <?php include '../Includes/footer.php'; ?>
