@@ -115,8 +115,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_accion'])) {
                 exit;
             }
 
-            $stUso = $pdo->prepare("SELECT COUNT(*) FROM cronograma_participantes WHERE LOWER(rol_participacion) = LOWER(?)");
-            $stUso->execute([$rowRol['nombre']]);
+            $stUso = $pdo->prepare("SELECT COUNT(*) FROM cronograma_participantes WHERE cat_rol_participacion_id = ?");
+            $stUso->execute([$rolId]);
             if ((int)$stUso->fetchColumn() > 0) {
                 http_response_code(409);
                 echo json_encode(['success' => false, 'error' => 'No se puede eliminar porque está asignado en actividades existentes.']);
@@ -143,13 +143,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_accion'])) {
 }
 
 // =========================================================================
-// 3. PROCESAMIENTO POST DE ACTIVIDADES (CSRF + RBAC + ROLES INDIVIDUALES)
+// 3. PROCESAMIENTO POST DE ACTIVIDADES (CSRF + RBAC + FK cat_rol_participacion_id)
 // =========================================================================
 $rolesDisponibles = $pdo->query("SELECT id, nombre, color_badge, es_sistema FROM cat_roles_participacion ORDER BY es_sistema DESC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
+$mapaRolesPorId = [];
 $mapaRolesPorNombreLower = [];
 foreach ($rolesDisponibles as $rd) {
+    $mapaRolesPorId[(int)$rd['id']] = $rd;
     $mapaRolesPorNombreLower[mb_strtolower($rd['nombre'], 'UTF-8')] = $rd;
 }
+$rolAsistenteDefaultId = isset($mapaRolesPorNombreLower['asistente'])
+    ? (int)$mapaRolesPorNombreLower['asistente']['id']
+    : (int)($rolesDisponibles[0]['id'] ?? 3);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     exigirCSRF();
@@ -199,19 +204,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (is_array($dec)) {
                     foreach ($dec as $item) {
                         if (!is_array($item)) continue;
-                        $pid = intval($item['id'] ?? 0);
-                        $rol = substr(trim((string)($item['rol'] ?? 'Asistente')), 0, 60);
+                        $pid   = intval($item['id'] ?? 0);
+                        $rolId = intval($item['rol_id'] ?? 0);
+                        $rol   = substr(trim((string)($item['rol'] ?? 'Asistente')), 0, 60);
                         if ($pid > 0) {
-                            $asignacionesRaw[$pid] = $rol !== '' ? $rol : 'Asistente';
+                            $asignacionesRaw[$pid] = ['rol_id' => $rolId, 'rol' => $rol];
                         }
                     }
                 }
             } elseif (!empty($_POST['participantes_roles']) && is_array($_POST['participantes_roles'])) {
                 foreach ($_POST['participantes_roles'] as $pidKey => $rolVal) {
                     $pid = intval($pidKey);
-                    $rol = substr(trim((string)$rolVal), 0, 60);
                     if ($pid > 0) {
-                        $asignacionesRaw[$pid] = $rol !== '' ? $rol : 'Asistente';
+                        $asignacionesRaw[$pid] = [
+                            'rol_id' => is_numeric($rolVal) ? intval($rolVal) : 0,
+                            'rol'    => substr(trim((string)$rolVal), 0, 60)
+                        ];
                     }
                 }
             }
@@ -225,12 +233,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 foreach ($stValP->fetchAll(PDO::FETCH_COLUMN) as $pidOk) {
                     $pidOk = (int)$pidOk;
-                    $rolTxt = $asignacionesRaw[$pidOk] ?? 'Asistente';
-                    $rolKey = mb_strtolower($rolTxt, 'UTF-8');
-                    $rolFinal = isset($mapaRolesPorNombreLower[$rolKey])
-                        ? $mapaRolesPorNombreLower[$rolKey]['nombre']
-                        : $rolTxt;
-                    $asignacionesValidas[$pidOk] = $rolFinal;
+                    $rawInfo = $asignacionesRaw[$pidOk] ?? ['rol_id' => 0, 'rol' => 'Asistente'];
+                    $rId = (int)$rawInfo['rol_id'];
+                    if ($rId > 0 && isset($mapaRolesPorId[$rId])) {
+                        $asignacionesValidas[$pidOk] = $rId;
+                    } else {
+                        $rolKey = mb_strtolower($rawInfo['rol'], 'UTF-8');
+                        $asignacionesValidas[$pidOk] = ($rolKey !== '' && isset($mapaRolesPorNombreLower[$rolKey]))
+                            ? (int)$mapaRolesPorNombreLower[$rolKey]['id']
+                            : $rolAsistenteDefaultId;
+                    }
                 }
             }
 
@@ -246,11 +258,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 if (!empty($asignacionesValidas)) {
                     $stmtPart = $pdo->prepare("
-                        INSERT INTO cronograma_participantes (cronograma_evento_id, personal_id, rol_participacion)
+                        INSERT INTO cronograma_participantes (cronograma_evento_id, personal_id, cat_rol_participacion_id)
                         VALUES (?, ?, ?)
                     ");
-                    foreach ($asignacionesValidas as $pid => $rolIndividual) {
-                        $stmtPart->execute([$eventoId, $pid, $rolIndividual]);
+                    foreach ($asignacionesValidas as $pid => $rolIdPart) {
+                        $stmtPart->execute([$eventoId, $pid, $rolIdPart]);
                     }
                 }
 
@@ -276,19 +288,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $pdo->prepare("
                     UPDATE cronograma_eventos
-                    SET fecha = ?, hora_inicio = ?, hora_fin = ?, titulo = ?, descripcion = ?
+                    SET fecha = ?, hora_inicio = ?, hora_fin = ?, titulo = ?, descripcion = ?, usuario_id = ?
                     WHERE id = ?
-                ")->execute([$fecha, $hIniNorm, $hFinNorm, $titulo, $descGuardar, $eventoId]);
+                ")->execute([$fecha, $hIniNorm, $hFinNorm, $titulo, $descGuardar, ($uid > 0 ? $uid : null), $eventoId]);
 
                 $pdo->prepare("DELETE FROM cronograma_participantes WHERE cronograma_evento_id = ?")->execute([$eventoId]);
 
                 if (!empty($asignacionesValidas)) {
                     $stmtPart = $pdo->prepare("
-                        INSERT INTO cronograma_participantes (cronograma_evento_id, personal_id, rol_participacion)
+                        INSERT INTO cronograma_participantes (cronograma_evento_id, personal_id, cat_rol_participacion_id)
                         VALUES (?, ?, ?)
                     ");
-                    foreach ($asignacionesValidas as $pid => $rolIndividual) {
-                        $stmtPart->execute([$eventoId, $pid, $rolIndividual]);
+                    foreach ($asignacionesValidas as $pid => $rolIdPart) {
+                        $stmtPart->execute([$eventoId, $pid, $rolIdPart]);
                     }
                 }
 
@@ -360,12 +372,14 @@ if (!empty($eventos)) {
     $phEv  = implode(',', array_fill(0, count($evIds), '?'));
 
     $stPart = $pdo->prepare("
-        SELECT cp.cronograma_evento_id AS evento_id, cp.personal_id, cp.rol_participacion,
+        SELECT cp.cronograma_evento_id AS evento_id, cp.personal_id, cp.cat_rol_participacion_id,
+               crp.nombre AS rol_participacion, crp.color_badge,
                p.nombres, p.apellidos, p.cedula
         FROM cronograma_participantes cp
+        JOIN cat_roles_participacion crp ON cp.cat_rol_participacion_id = crp.id
         JOIN personal p ON cp.personal_id = p.id
         WHERE cp.cronograma_evento_id IN ($phEv)
-        ORDER BY FIELD(cp.rol_participacion, 'Organizador', 'Ponente', 'Asistente', 'Apoyo'), cp.rol_participacion ASC, p.apellidos ASC, p.nombres ASC
+        ORDER BY crp.es_sistema DESC, crp.id ASC, p.apellidos ASC, p.nombres ASC
     ");
     $stPart->execute($evIds);
     foreach ($stPart->fetchAll(PDO::FETCH_ASSOC) as $rowP) {
@@ -431,8 +445,6 @@ $diasEsp   = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 $mesesEsp  = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 $tsFiltro  = strtotime($fechaFiltro);
 $fechaBonita = $diasEsp[(int)date('w', $tsFiltro)] . ' ' . date('j', $tsFiltro) . ' de ' . $mesesEsp[(int)date('n', $tsFiltro)] . ' de ' . date('Y', $tsFiltro);
-
-$verDocumentos = tienePermisoVista($pdo, $uid, '/Pages/documentos.php', 'LEER');
 
 include '../Includes/header.php';
 include '../Includes/sidebar.php';
@@ -546,6 +558,7 @@ include '../Includes/sidebar.php';
                             'id'     => (int)$p['personal_id'],
                             'nombre' => $p['apellidos'] . ', ' . $p['nombres'],
                             'cedula' => $p['cedula'],
+                            'rol_id' => (int)$p['cat_rol_participacion_id'],
                             'rol'    => $p['rol_participacion']
                         ], $participantes)
                     ];
@@ -603,8 +616,7 @@ include '../Includes/sidebar.php';
                                 <div class="d-flex flex-wrap gap-1">
                                     <?php foreach ($participantes as $part):
                                         $rolTxt = $part['rol_participacion'] ?: 'Asistente';
-                                        $rolKey = mb_strtolower($rolTxt, 'UTF-8');
-                                        $colorClave = $mapaRolesPorNombreLower[$rolKey]['color_badge'] ?? 'secondary';
+                                        $colorClave = $part['color_badge'] ?: 'secondary';
                                         $badgeRol = $coloresRolesMapa[$colorClave] ?? $coloresRolesMapa['secondary'];
                                     ?>
                                         <span class="badge <?= $badgeRol ?> rounded-pill px-2 py-1 fw-medium">
@@ -738,7 +750,7 @@ include '../Includes/sidebar.php';
                                     <span class="input-group-text bg-body">Rol al añadir:</span>
                                     <select id="cronoRolDefecto" class="form-select form-select-sm fw-bold">
                                         <?php foreach ($rolesDisponibles as $rd): ?>
-                                            <option value="<?= htmlspecialchars($rd['nombre']) ?>" <?= $rd['nombre'] === 'Asistente' ? 'selected' : '' ?>>
+                                            <option value="<?= (int)$rd['id'] ?>" <?= ((int)$rd['id'] === $rolAsistenteDefaultId) ? 'selected' : '' ?>>
                                                 <?= htmlspecialchars($rd['nombre']) ?>
                                             </option>
                                         <?php endforeach; ?>
@@ -832,6 +844,7 @@ include '../Includes/sidebar.php';
 const FECHA_CRONO_ACTUAL = <?= json_encode($fechaFiltro) ?>;
 const PERSONAL_ACTIVO_CRONO = <?= json_encode($personalActivo, JSON_UNESCAPED_UNICODE) ?>;
 const PUEDE_ELIMINAR_ROL_CRONO = <?= $puedeEliminar ? 'true' : 'false' ?>;
+const ROL_DEFECTO_ID_CRONO = <?= (int)$rolAsistenteDefaultId ?>;
 let ROLES_DISPONIBLES_CRONO = <?= json_encode($rolesDisponibles, JSON_UNESCAPED_UNICODE) ?>;
 let participantesSeleccionados = [];
 
@@ -847,7 +860,11 @@ const COLORES_ROLES_MAPA = {
 function sincronizarJsonParticipantes(dispararEvento = true) {
     const inp = document.getElementById('crono_participantes_json');
     if (!inp) return;
-    inp.value = JSON.stringify(participantesSeleccionados.map(p => ({ id: p.id, rol: p.rol })));
+    inp.value = JSON.stringify(participantesSeleccionados.map(p => ({
+        id: p.id,
+        rol_id: p.rol_id,
+        rol: p.rol
+    })));
     if (dispararEvento) {
         inp.dispatchEvent(new Event('change', { bubbles: true }));
     }
@@ -967,22 +984,30 @@ function renderizarAsignadosCronograma() {
         selRol.style.minWidth = '155px';
         selRol.setAttribute('aria-label', 'Rol de ' + part.nombre);
 
-        let existeEnCat = false;
+        let seleccionado = false;
         ROLES_DISPONIBLES_CRONO.forEach(r => {
-            const opt = new Option(r.nombre, r.nombre);
-            if (r.nombre.toLowerCase() === (part.rol || '').toLowerCase()) {
+            const opt = new Option(r.nombre, String(r.id));
+            if (Number(part.rol_id) === Number(r.id) || (!part.rol_id && r.nombre.toLowerCase() === (part.rol || '').toLowerCase())) {
                 opt.selected = true;
-                existeEnCat = true;
+                part.rol_id = Number(r.id);
+                part.rol = r.nombre;
+                seleccionado = true;
             }
             selRol.add(opt);
         });
-        if (!existeEnCat && part.rol) {
-            const optExtra = new Option(part.rol, part.rol, true, true);
-            selRol.add(optExtra);
+        if (!seleccionado && ROLES_DISPONIBLES_CRONO.length > 0) {
+            selRol.value = String(ROL_DEFECTO_ID_CRONO);
+            const rDef = ROLES_DISPONIBLES_CRONO.find(x => Number(x.id) === Number(selRol.value));
+            if (rDef) {
+                part.rol_id = Number(rDef.id);
+                part.rol = rDef.nombre;
+            }
         }
 
         selRol.addEventListener('change', () => {
-            part.rol = selRol.value;
+            const rObj = ROLES_DISPONIBLES_CRONO.find(x => Number(x.id) === Number(selRol.value));
+            part.rol_id = Number(selRol.value);
+            part.rol = rObj ? rObj.nombre : (selRol.options[selRol.selectedIndex]?.text || 'Asistente');
             sincronizarJsonParticipantes(true);
         });
 
@@ -1008,12 +1033,15 @@ function renderizarAsignadosCronograma() {
 
 function agregarParticipanteCrono(p) {
     if (participantesSeleccionados.some(x => Number(x.id) === Number(p.id))) return;
-    const rolDefecto = document.getElementById('cronoRolDefecto')?.value || 'Asistente';
+    const selDef = document.getElementById('cronoRolDefecto');
+    const rolIdDef = Number(selDef?.value || ROL_DEFECTO_ID_CRONO);
+    const rolObj   = ROLES_DISPONIBLES_CRONO.find(r => Number(r.id) === rolIdDef);
     participantesSeleccionados.push({
         id: Number(p.id),
         nombre: `${p.apellidos}, ${p.nombres}`,
         cedula: p.cedula,
-        rol: rolDefecto,
+        rol_id: rolIdDef,
+        rol: rolObj ? rolObj.nombre : 'Asistente',
         inactivo: false
     });
     sincronizarJsonParticipantes(true);
@@ -1028,14 +1056,14 @@ function limpiarSeleccionParticipantes() {
     renderizarDisponiblesCronograma();
 }
 
-function refrescarSelectorRolDefecto(seleccionarNombre = null) {
+function refrescarSelectorRolDefecto(seleccionarId = null) {
     const sel = document.getElementById('cronoRolDefecto');
     if (!sel) return;
-    const valPrevio = seleccionarNombre || sel.value || 'Asistente';
+    const valPrevio = String(seleccionarId || sel.value || ROL_DEFECTO_ID_CRONO);
     sel.innerHTML = '';
     ROLES_DISPONIBLES_CRONO.forEach(r => {
-        const opt = new Option(r.nombre, r.nombre);
-        if (r.nombre === valPrevio) opt.selected = true;
+        const opt = new Option(r.nombre, String(r.id));
+        if (String(r.id) === valPrevio) opt.selected = true;
         sel.add(opt);
     });
 }
@@ -1090,6 +1118,7 @@ function cargarEdicionCronograma(btn) {
         id: Number(p.id),
         nombre: p.nombre,
         cedula: p.cedula,
+        rol_id: Number(p.rol_id || ROL_DEFECTO_ID_CRONO),
         rol: p.rol || 'Asistente',
         inactivo: !idsActivos.has(Number(p.id))
     }));
@@ -1170,7 +1199,7 @@ async function guardarRolRapido() {
 
         if (res.ok && data.success && data.rol) {
             ROLES_DISPONIBLES_CRONO.push(data.rol);
-            refrescarSelectorRolDefecto(data.rol.nombre);
+            refrescarSelectorRolDefecto(data.rol.id);
             renderizarAsignadosCronograma();
             renderizarListaRolesCustom();
             bootstrap.Modal.getInstance(document.getElementById('modalQuickAddRol'))?.hide();
@@ -1238,11 +1267,16 @@ document.addEventListener('DOMContentLoaded', () => {
                         .filter(x => mapaPers.has(Number(x.id)))
                         .map(x => {
                             const p = mapaPers.get(Number(x.id));
+                            const rObj = ROLES_DISPONIBLES_CRONO.find(r =>
+                                (x.rol_id && Number(r.id) === Number(x.rol_id)) ||
+                                (x.rol && r.nombre.toLowerCase() === String(x.rol).toLowerCase())
+                            );
                             return {
                                 id: Number(p.id),
                                 nombre: `${p.apellidos}, ${p.nombres}`,
                                 cedula: p.cedula,
-                                rol: x.rol || 'Asistente',
+                                rol_id: rObj ? Number(rObj.id) : ROL_DEFECTO_ID_CRONO,
+                                rol: rObj ? rObj.nombre : (x.rol || 'Asistente'),
                                 inactivo: false
                             };
                         });

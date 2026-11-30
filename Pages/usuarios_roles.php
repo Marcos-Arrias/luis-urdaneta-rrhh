@@ -23,12 +23,6 @@ if ((int)($_SESSION['rol_id'] ?? 0) !== 1 || (int)$stEsSA->fetchColumn() === 0) 
 // Identificar al único SuperAdmin del sistema
 $superAdminUid = (int)($pdo->query("SELECT usuario_id FROM r_usuario_rol WHERE rol_id = 1 ORDER BY usuario_id ASC LIMIT 1")->fetchColumn() ?: 1);
 
-$mapaVistaModulo = [
-    1 => 1, 2 => 1, 3 => 1, 4 => 1, 5 => 1,
-    6 => 2, 7 => 2, 8 => 2, 9 => 2,
-    10 => 3, 11 => 3, 13 => 3, 14 => 3
-];
-
 $reglasVistas = [
     '/Pages/dashboard.php'       => ['desc' => 'Ver estadísticas, gráficos y resúmenes del día',     'perms' => ['LEER']],
     '/Pages/personal.php?tipo=1' => ['desc' => 'Gestionar expedientes del personal docente',         'perms' => ['LEER', 'CREAR', 'EDITAR', 'ELIMINAR']],
@@ -129,10 +123,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $activo = 1;
             }
             if ($esSuperAdminUnico) {
-                // El SuperAdmin único conserva su rol=1 obligatoriamente
                 $rol_id = 1;
             } elseif ($rol_id === 1) {
-                // Ningún otro usuario puede convertirse en SuperAdmin
                 $pdo->rollBack();
                 header("Location: usuarios_roles.php?msg=superadmin_unico#tab-usuarios");
                 exit;
@@ -222,7 +214,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit;
             }
 
-            // Impedir crear o renombrar otro rol con el nombre SuperAdmin (con o sin espacios/guiones)
             $nombreNorm = preg_replace('/[^a-z0-9]/', '', mb_strtolower($nombreRol, 'UTF-8'));
             if ($accion === 'crear_rol' && $nombreNorm === 'superadmin') {
                 $pdo->rollBack();
@@ -261,21 +252,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $permisosMap[(int)$pm['id']] = $pm['nombre_permiso'];
             }
             $vistasMap = [];
-            foreach ($pdo->query("SELECT id, ruta_acceso FROM vistas")->fetchAll() as $vs) {
-                $vistasMap[(int)$vs['id']] = $vs['ruta_acceso'];
+            $vistaAdminRolesId = 0;
+            $vistaAdminModId   = 3;
+            foreach ($pdo->query("SELECT id, modulo_id, ruta_acceso FROM vistas")->fetchAll() as $vs) {
+                $vistasMap[(int)$vs['id']] = [
+                    'modulo_id'   => (int)$vs['modulo_id'],
+                    'ruta_acceso' => $vs['ruta_acceso']
+                ];
+                if ($vs['ruta_acceso'] === '/Pages/usuarios_roles.php') {
+                    $vistaAdminRolesId = (int)$vs['id'];
+                    $vistaAdminModId   = (int)$vs['modulo_id'];
+                }
             }
 
             $modulosHabilitados = array_map('intval', $_POST['modulos_habilitados'] ?? []);
             $permisosVista = $_POST['permisos_vista'] ?? [];
 
             foreach ($permisosVista as $vId => $pArr) {
-                $mId = $mapaVistaModulo[intval($vId)] ?? null;
+                $mId = $vistasMap[intval($vId)]['modulo_id'] ?? null;
                 if ($mId && !empty($pArr) && !in_array($mId, $modulosHabilitados, true)) {
                     $modulosHabilitados[] = $mId;
                 }
             }
-            if ($rolId === 1 && !in_array(3, $modulosHabilitados, true)) {
-                $modulosHabilitados[] = 3;
+            if ($rolId === 1 && !in_array($vistaAdminModId, $modulosHabilitados, true)) {
+                $modulosHabilitados[] = $vistaAdminModId;
             }
             $modulosHabilitados = array_unique(array_filter($modulosHabilitados, fn($m) => isset($modulosValidos[$m])));
 
@@ -289,12 +289,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmtVp = $pdo->prepare("INSERT IGNORE INTO vistas_permiso (r_modulo_rol_id, vista_id, permiso_id, permitido) VALUES (?, ?, ?, 1)");
             foreach ($permisosVista as $vIdRaw => $pIds) {
                 $vId = intval($vIdRaw);
-                if ($vId === 12 || !isset($vistasMap[$vId])) continue;
-                $mId = $mapaVistaModulo[$vId] ?? null;
-                $rutaV = $vistasMap[$vId];
+                if (!isset($vistasMap[$vId]) || $vId === $vistaAdminRolesId) continue;
+                $mId   = $vistasMap[$vId]['modulo_id'];
+                $rutaV = $vistasMap[$vId]['ruta_acceso'];
                 $permsPermitidosVista = $reglasVistas[$rutaV]['perms'] ?? [];
 
-                if ($mId && isset($rmrPorModulo[$mId]) && is_array($pIds)) {
+                if (isset($rmrPorModulo[$mId]) && is_array($pIds)) {
                     $rmrId = $rmrPorModulo[$mId];
                     foreach ($pIds as $pIdRaw) {
                         $pId = intval($pIdRaw);
@@ -305,9 +305,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
 
-            if ($rolId === 1 && isset($rmrPorModulo[3])) {
-                foreach ([1, 2, 3, 4, 5] as $pIdSA) {
-                    $stmtVp->execute([$rmrPorModulo[3], 12, $pIdSA]);
+            if ($rolId === 1 && $vistaAdminRolesId > 0 && isset($rmrPorModulo[$vistaAdminModId])) {
+                foreach (array_keys($permisosMap) as $pIdSA) {
+                    $stmtVp->execute([$rmrPorModulo[$vistaAdminModId], $vistaAdminRolesId, $pIdSA]);
                 }
             }
 
@@ -345,7 +345,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 // =========================================================================
-// 3. CONSULTAS PARA TABLAS Y MATRIZ
+// 3. CONSULTAS PARA TABLAS Y MATRIZ (USANDO FK vistas.modulo_id DE BD)
 // =========================================================================
 $usuarios = $pdo->query("
     SELECT u.id, u.nombre, u.email, u.activo, u.fecha_creacion, r.id AS rol_id, r.nombre_rol
@@ -365,14 +365,12 @@ $roles = $pdo->query("
 ")->fetchAll();
 
 $modulosCat  = $pdo->query("SELECT * FROM modulo ORDER BY orden ASC")->fetchAll();
-$vistasCat   = $pdo->query("SELECT * FROM vistas WHERE id <> 12 ORDER BY id ASC")->fetchAll();
+$vistasCat   = $pdo->query("SELECT * FROM vistas WHERE ruta_acceso <> '/Pages/usuarios_roles.php' ORDER BY id ASC")->fetchAll();
 $permisosCat = $pdo->query("SELECT * FROM permisos ORDER BY id ASC")->fetchAll();
 
 $vistasAgrupadas = [];
 foreach ($vistasCat as $v) {
-    if (isset($mapaVistaModulo[$v['id']])) {
-        $vistasAgrupadas[$mapaVistaModulo[$v['id']]][] = $v;
-    }
+    $vistasAgrupadas[(int)$v['modulo_id']][] = $v;
 }
 
 $modulosPorRol = [];
@@ -676,7 +674,7 @@ include '../Includes/sidebar.php';
                 </div>
 
                 <?php foreach ($modulosCat as $mod): 
-                    $vistasDelMod = $vistasAgrupadas[$mod['id']] ?? [];
+                    $vistasDelMod = $vistasAgrupadas[(int)$mod['id']] ?? [];
                 ?>
                 <div class="card border-0 shadow-sm mb-3 overflow-hidden modulo-card-matriz" data-modulo-id="<?= (int)$mod['id'] ?>">
                     <div class="card-header bg-body d-flex flex-wrap justify-content-between align-items-center py-3 px-3 border-bottom">

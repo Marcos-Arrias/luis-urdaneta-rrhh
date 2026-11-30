@@ -3,7 +3,7 @@ require_once '../PHP/connection.php';
 
 // 1. PROTECCIÓN RBAC DE LA VISTA (HTTP 403)
 exigirAccesoVista($pdo, '/Pages/calendario.php', 'LEER');
-$uid = $_SESSION['admin_id'] ?? 0;
+$uid = (int)($_SESSION['admin_id'] ?? 0);
 
 $puedeCrear    = tienePermisoVista($pdo, $uid, '/Pages/calendario.php', 'CREAR');
 $puedeEditar   = tienePermisoVista($pdo, $uid, '/Pages/calendario.php', 'EDITAR');
@@ -34,6 +34,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $hora_fin    = trim($_POST['hora_fin'] ?? '');
             $actividad   = substr(trim($_POST['actividad'] ?? ''), 0, 150);
             $color_fondo = in_array($_POST['color_fondo'] ?? '', $colores_validos, true) ? $_POST['color_fondo'] : 'bg-primary';
+            $usrGuardar  = ($uid > 0) ? $uid : null;
 
             $chkP = $pdo->prepare("SELECT id FROM personal WHERE id = ? LIMIT 1");
             $chkP->execute([$personal_id]);
@@ -46,8 +47,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             if ($a === 'crear') {
-                $pdo->prepare("INSERT INTO horarios_laborales (personal_id, dia_semana, hora_inicio, hora_fin, actividad, color_fondo) VALUES (?, ?, ?, ?, ?, ?)")
-                    ->execute([$personal_id, $dia_semana, $hora_inicio, $hora_fin, $actividad, $color_fondo]);
+                $pdo->prepare("INSERT INTO horarios_laborales (personal_id, dia_semana, hora_inicio, hora_fin, actividad, color_fondo, usuario_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+                    ->execute([$personal_id, $dia_semana, $hora_inicio, $hora_fin, $actividad, $color_fondo, $usrGuardar]);
                 registrarHistorial($pdo, 'Horarios', 'CREAR', "Turno agregado el $dia_semana.", $pdo->lastInsertId());
                 $pdo->commit();
                 header("Location: calendario.php?msg=creado");
@@ -59,8 +60,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     header("Location: calendario.php?msg=error_datos");
                     exit;
                 }
-                $pdo->prepare("UPDATE horarios_laborales SET personal_id=?, dia_semana=?, hora_inicio=?, hora_fin=?, actividad=?, color_fondo=? WHERE id=?")
-                    ->execute([$personal_id, $dia_semana, $hora_inicio, $hora_fin, $actividad, $color_fondo, $id]);
+                $pdo->prepare("UPDATE horarios_laborales SET personal_id=?, dia_semana=?, hora_inicio=?, hora_fin=?, actividad=?, color_fondo=?, usuario_id=? WHERE id=?")
+                    ->execute([$personal_id, $dia_semana, $hora_inicio, $hora_fin, $actividad, $color_fondo, $usrGuardar, $id]);
                 registrarHistorial($pdo, 'Horarios', 'ACTUALIZAR', "Turno #$id modificado.", $id);
                 $pdo->commit();
                 header("Location: calendario.php?msg=editado");
@@ -93,7 +94,7 @@ $turnos_raw = $pdo->query("
     INNER JOIN personal p ON h.personal_id = p.id 
     LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
     LEFT JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id 
-    GROUP BY h.id, h.personal_id, h.dia_semana, h.hora_inicio, h.hora_fin, h.actividad, h.color_fondo, p.nombres, p.apellidos
+    GROUP BY h.id, h.personal_id, h.dia_semana, h.hora_inicio, h.hora_fin, h.actividad, h.color_fondo, h.usuario_id, p.nombres, p.apellidos
     ORDER BY h.hora_inicio ASC, h.hora_fin ASC
 ")->fetchAll();
 

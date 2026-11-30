@@ -2,18 +2,7 @@
 require_once '../PHP/connection.php';
 date_default_timezone_set('America/Caracas');
 
-// 1. RESPALDO DEFENSIVO DE CONFIGURACIÓN DE JORNADA
-if (!function_exists('asegurarTablaConfigSistema')) {
-    function asegurarTablaConfigSistema($pdo) {
-        $pdo->exec("CREATE TABLE IF NOT EXISTS `configuracion_sistema` (
-            `id` INT AUTO_INCREMENT PRIMARY KEY,
-            `clave` VARCHAR(60) NOT NULL UNIQUE,
-            `valor` VARCHAR(255) NOT NULL,
-            `descripcion` VARCHAR(255) DEFAULT NULL,
-            `actualizado_en` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
-    }
-}
+// 1. RESPALDO DEFENSIVO DE CONFIGURACIÓN DE JORNADA (1FN)
 if (!function_exists('obtenerHoraInicioJornada')) {
     function obtenerHoraInicioJornada($pdo) {
         try {
@@ -40,24 +29,28 @@ if (!function_exists('obtenerHoraFinJornada')) {
         return '18:00:00';
     }
 }
-if (!function_exists('obtenerDiasCierreJornada')) {
-    function obtenerDiasCierreJornada($pdo) {
+if (!function_exists('obtenerConfigDiasCierre')) {
+    function obtenerConfigDiasCierre($pdo) {
         try {
-            $st = $pdo->prepare("SELECT valor FROM configuracion_sistema WHERE clave = 'dias_cierre_jornada' LIMIT 1");
-            $st->execute();
-            $val = trim((string)$st->fetchColumn());
-            if ($val === 'lun_vie') return '1,2,3,4,5';
-            if ($val === 'lun_sab') return '1,2,3,4,5,6';
-            if ($val === 'todos')   return '1,2,3,4,5,6,7';
-            if ($val !== '') return $val;
+            $rows = $pdo->query("SELECT id, dia_iso, nombre_dia, abreviatura, activo FROM config_dias_cierre ORDER BY dia_iso ASC")->fetchAll(PDO::FETCH_ASSOC);
+            if (!empty($rows)) return $rows;
         } catch (Exception $e) {}
-        return '1,2,3,4,5';
+        return [
+            ['id' => 1, 'dia_iso' => 1, 'nombre_dia' => 'Lunes',     'abreviatura' => 'LUN', 'activo' => 1],
+            ['id' => 2, 'dia_iso' => 2, 'nombre_dia' => 'Martes',    'abreviatura' => 'MAR', 'activo' => 1],
+            ['id' => 3, 'dia_iso' => 3, 'nombre_dia' => 'Miércoles', 'abreviatura' => 'MIÉ', 'activo' => 1],
+            ['id' => 4, 'dia_iso' => 4, 'nombre_dia' => 'Jueves',    'abreviatura' => 'JUE', 'activo' => 1],
+            ['id' => 5, 'dia_iso' => 5, 'nombre_dia' => 'Viernes',   'abreviatura' => 'VIE', 'activo' => 1],
+            ['id' => 6, 'dia_iso' => 6, 'nombre_dia' => 'Sábado',    'abreviatura' => 'SÁB', 'activo' => 0],
+            ['id' => 7, 'dia_iso' => 7, 'nombre_dia' => 'Domingo',   'abreviatura' => 'DOM', 'activo' => 0]
+        ];
     }
 }
 
 // 2. PROTECCIÓN RBAC DE LA VISTA (HTTP 403)
 exigirAccesoVista($pdo, '/Pages/asistencias.php', 'LEER');
-$uid = $_SESSION['admin_id'] ?? 0;
+$uid = (int)($_SESSION['admin_id'] ?? 0);
+$usrGuardar = ($uid > 0) ? $uid : null;
 
 $puedeCrear               = tienePermisoVista($pdo, $uid, '/Pages/asistencias.php', 'CREAR');
 $puedeEditar              = tienePermisoVista($pdo, $uid, '/Pages/asistencias.php', 'EDITAR');
@@ -66,7 +59,20 @@ $puedeConfigHorarioCierre = ($puedeEditar || tienePermisoVista($pdo, $uid, '/Pag
 
 $hora_inicio_jornada = obtenerHoraInicioJornada($pdo);
 $hora_fin_jornada    = obtenerHoraFinJornada($pdo);
-$dias_cierre_jornada = obtenerDiasCierreJornada($pdo);
+$diasConfigRows      = obtenerConfigDiasCierre($pdo);
+
+$diasActivosArray = [];
+$diasSemanaCatalogo = [];
+foreach ($diasConfigRows as $dc) {
+    $dIso = (int)$dc['dia_iso'];
+    $diasSemanaCatalogo[$dIso] = [
+        'abr'    => $dc['abreviatura'],
+        'nombre' => $dc['nombre_dia']
+    ];
+    if ((int)$dc['activo'] === 1) {
+        $diasActivosArray[] = $dIso;
+    }
+}
 
 $hoy         = date('Y-m-d');
 $hora_actual = date('H:i:s');
@@ -76,23 +82,12 @@ if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fechaFiltro)) {
     $fechaFiltro = $hoy;
 }
 
-// Helper para convertir el string de días en array de enteros (1=Lun .. 7=Dom)
-function parsearDiasJornada($diasStr) {
-    if ($diasStr === 'todos' || $diasStr === '1,2,3,4,5,6,7') return [1,2,3,4,5,6,7];
-    if ($diasStr === 'lun_sab') return [1,2,3,4,5,6];
-    if ($diasStr === 'lun_vie') return [1,2,3,4,5];
-    $arr = array_filter(array_map('intval', explode(',', (string)$diasStr)), fn($d) => $d >= 1 && $d <= 7);
-    return !empty($arr) ? array_values(array_unique($arr)) : [1,2,3,4,5];
-}
-
-$diasActivosArray = parsearDiasJornada($dias_cierre_jornada);
-
 function fechaAplicaParaCierre($fechaEvaluar, $diasActivos) {
     $diaSemana = (int)date('N', strtotime($fechaEvaluar)); // 1=Lun .. 7=Dom
     return in_array($diaSemana, $diasActivos, true);
 }
 
-function procesarCierreAutomatico($pdo, $fechaEvaluar, $horaCierre = '18:00:00', $diasActivos = [1,2,3,4,5], $forzar = false) {
+function procesarCierreAutomatico($pdo, $fechaEvaluar, $horaCierre = '18:00:00', $diasActivos = [1,2,3,4,5], $forzar = false, $usuarioId = null) {
     if (!$forzar && !fechaAplicaParaCierre($fechaEvaluar, $diasActivos)) return ['cerradas' => 0, 'ausentes' => 0];
     try {
         $pdo->beginTransaction();
@@ -108,14 +103,14 @@ function procesarCierreAutomatico($pdo, $fechaEvaluar, $horaCierre = '18:00:00',
         $cerradas = $stUpd->rowCount();
 
         $stIns = $pdo->prepare("
-            INSERT IGNORE INTO asistencias (personal_id, fecha, estado_asistencia, cierre_automatico, observaciones)
-            SELECT p.id, ?, 'Ausente', 1, '[Inasistencia automática al finalizar la jornada]'
+            INSERT IGNORE INTO asistencias (personal_id, fecha, estado_asistencia, cierre_automatico, observaciones, usuario_id)
+            SELECT p.id, ?, 'Ausente', 1, '[Inasistencia automática al finalizar la jornada]', ?
             FROM personal p
             WHERE p.estado_laboral = 'Activo'
               AND p.fecha_ingreso <= ?
               AND NOT EXISTS (SELECT 1 FROM asistencias a WHERE a.personal_id = p.id AND a.fecha = ?)
         ");
-        $stIns->execute([$fechaEvaluar, $fechaEvaluar, $fechaEvaluar]);
+        $stIns->execute([$fechaEvaluar, $usuarioId, $fechaEvaluar, $fechaEvaluar]);
         $ausentes = $stIns->rowCount();
 
         if ($cerradas > 0 || $ausentes > 0) {
@@ -135,7 +130,7 @@ $limitePasado    = date('Y-m-d', strtotime($hoy . ' -7 days'));
 
 // Ejecutar cierre automático al terminar la jornada de hoy o en días recientes pasados
 if (($puedeCrear || $puedeEditar) && $diaAplicaCierre && $fechaFiltro >= $limitePasado && ($fechaFiltro < $hoy || ($fechaFiltro === $hoy && $hora_actual >= $hora_fin_jornada))) {
-    procesarCierreAutomatico($pdo, $fechaFiltro, $hora_fin_jornada, $diasActivosArray, false);
+    procesarCierreAutomatico($pdo, $fechaFiltro, $hora_fin_jornada, $diasActivosArray, false, $usrGuardar);
 }
 
 // 3. PROCESAMIENTO POST CON VALIDACIÓN CSRF Y RBAC ESTRICTA (HTTP 403)
@@ -150,7 +145,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 http_response_code(403);
                 die("Acceso denegado (HTTP 403): Sin permiso para modificar el horario de jornada.");
             }
-            asegurarTablaConfigSistema($pdo);
 
             $horaIniRaw  = trim($_POST['hora_inicio_jornada'] ?? '');
             $horaFinRaw  = trim($_POST['hora_fin_jornada'] ?? '');
@@ -158,7 +152,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $fechaRet    = $_POST['fecha_filtro'] ?? $fechaFiltro;
             if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fechaRet)) $fechaRet = $hoy;
 
-            // Procesar los 7 días seleccionados
+            // Procesar los 7 días seleccionados (1FN en config_dias_cierre)
             $diasValidados = [];
             if (is_array($diasSelRaw)) {
                 foreach ($diasSelRaw as $dNum) {
@@ -166,11 +160,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if ($dInt >= 1 && $dInt <= 7) $diasValidados[] = $dInt;
                 }
             }
+            $diasValidados = array_values(array_unique($diasValidados));
             sort($diasValidados);
             if (empty($diasValidados)) {
-                $diasValidados = [1, 2, 3, 4, 5]; // Fallback por defecto a Lunes-Viernes
+                $diasValidados = [1, 2, 3, 4, 5];
             }
-            $diasGuardar = implode(',', array_unique($diasValidados));
+            $diasGuardarTxt = implode(',', $diasValidados);
 
             if (!preg_match('/^([01]\d|2[0-3]):([0-5]\d)(:([0-5]\d))?$/', $horaIniRaw) ||
                 !preg_match('/^([01]\d|2[0-3]):([0-5]\d)(:([0-5]\d))?$/', $horaFinRaw)) {
@@ -193,14 +188,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ");
             $stCfg->execute(['hora_inicio_jornada', $horaIni, 'Hora oficial de inicio de la jornada laboral']);
             $stCfg->execute(['hora_fin_jornada', $horaFin, 'Hora oficial de cierre automático de la jornada laboral']);
-            $stCfg->execute(['dias_cierre_jornada', $diasGuardar, 'Días con cierre automático de jornada (1=Lun .. 7=Dom)']);
 
-            registrarHistorial($pdo, 'configuracion_sistema', 'ACTUALIZAR', "Actualizó jornada laboral: $horaIni a $horaFin (Días: $diasGuardar).");
+            $stUpdDia = $pdo->prepare("UPDATE config_dias_cierre SET activo = ? WHERE dia_iso = ?");
+            for ($dIso = 1; $dIso <= 7; $dIso++) {
+                $stUpdDia->execute([in_array($dIso, $diasValidados, true) ? 1 : 0, $dIso]);
+            }
+
+            registrarHistorial($pdo, 'configuracion_sistema', 'ACTUALIZAR', "Actualizó jornada laboral: $horaIni a $horaFin (Días ISO: $diasGuardarTxt).");
             $pdo->commit();
 
-            // Si la hora de cierre ya pasó hoy y hoy es uno de los días marcados, ejecutarlo
             if ($fechaRet === $hoy && $hora_actual >= $horaFin && fechaAplicaParaCierre($hoy, $diasValidados)) {
-                procesarCierreAutomatico($pdo, $hoy, $horaFin, $diasValidados, false);
+                procesarCierreAutomatico($pdo, $hoy, $horaFin, $diasValidados, false, $usrGuardar);
             }
 
             header("Location: asistencias.php?fecha_filtro=" . urlencode($fechaRet) . "&msg=hora_actualizada");
@@ -214,7 +212,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $fechaRet = $_POST['fecha_filtro'] ?? $fechaFiltro;
             if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fechaRet)) $fechaRet = $hoy;
 
-            $res = procesarCierreAutomatico($pdo, $fechaRet, $hora_fin_jornada, $diasActivosArray, true);
+            $res = procesarCierreAutomatico($pdo, $fechaRet, $hora_fin_jornada, $diasActivosArray, true, $usrGuardar);
             header("Location: asistencias.php?fecha_filtro=" . urlencode($fechaRet) . "&msg=cierre_ejecutado&cerr=" . (int)$res['cerradas'] . "&aus=" . (int)$res['ausentes']);
             exit;
         }
@@ -257,8 +255,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $pdo->rollBack(); http_response_code(403);
                     die("Acceso denegado (HTTP 403): Sin permiso para crear registros de asistencia.");
                 }
-                $pdo->prepare("INSERT INTO asistencias (personal_id, fecha, hora_entrada, estado_asistencia, observaciones) VALUES (?, ?, ?, 'Presente', 'Registro rápido por cédula')")
-                    ->execute([$pid, $fecha_reg, $hora_actual]);
+                $pdo->prepare("INSERT INTO asistencias (personal_id, fecha, hora_entrada, estado_asistencia, observaciones, usuario_id) VALUES (?, ?, ?, 'Presente', 'Registro rápido por cédula', ?)")
+                    ->execute([$pid, $fecha_reg, $hora_actual, $usrGuardar]);
                 registrarHistorial($pdo, 'Asistencias', 'CREAR', "Entrada rápida por cédula ($cedula_limpia - $nombreComp).", $pdo->lastInsertId());
                 $pdo->commit();
                 header("Location: asistencias.php?fecha_filtro=" . urlencode($fecha_reg) . "&msg=rapido_entrada&emp=" . urlencode($nombreComp));
@@ -269,15 +267,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     die("Acceso denegado (HTTP 403): Sin permiso para actualizar asistencias existentes.");
                 }
                 if ($existe['estado_asistencia'] === 'Ausente' && (int)$existe['cierre_automatico'] === 1) {
-                    $pdo->prepare("UPDATE asistencias SET estado_asistencia = 'Presente', hora_entrada = ?, cierre_automatico = 0, observaciones = 'Presente (Actualizado por cédula)' WHERE id = ?")
-                        ->execute([$hora_actual, $existe['id']]);
+                    $pdo->prepare("UPDATE asistencias SET estado_asistencia = 'Presente', hora_entrada = ?, cierre_automatico = 0, observaciones = 'Presente (Actualizado por cédula)', usuario_id = ? WHERE id = ?")
+                        ->execute([$hora_actual, $usrGuardar, $existe['id']]);
                     registrarHistorial($pdo, 'Asistencias', 'ACTUALIZAR', "Actualizó entrada rápida ($nombreComp).", $existe['id']);
                     $pdo->commit();
                     header("Location: asistencias.php?fecha_filtro=" . urlencode($fecha_reg) . "&msg=rapido_entrada&emp=" . urlencode($nombreComp));
                     exit;
                 } elseif (empty($existe['hora_salida']) && !empty($existe['hora_entrada'])) {
-                    $pdo->prepare("UPDATE asistencias SET hora_salida = ?, cierre_automatico = 0 WHERE id = ?")
-                        ->execute([$hora_actual, $existe['id']]);
+                    $pdo->prepare("UPDATE asistencias SET hora_salida = ?, cierre_automatico = 0, usuario_id = ? WHERE id = ?")
+                        ->execute([$hora_actual, $usrGuardar, $existe['id']]);
                     registrarHistorial($pdo, 'Asistencias', 'ACTUALIZAR', "Salida rápida por cédula ($cedula_limpia - $nombreComp).", $existe['id']);
                     $pdo->commit();
                     header("Location: asistencias.php?fecha_filtro=" . urlencode($fecha_reg) . "&msg=rapido_salida&emp=" . urlencode($nombreComp));
@@ -317,8 +315,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $pdo->rollBack(); http_response_code(403);
                         die("Acceso denegado (HTTP 403): Sin permiso para modificar asistencias existentes.");
                     }
-                    $pdo->prepare("UPDATE asistencias SET hora_entrada=?, hora_salida=?, estado_asistencia=?, cierre_automatico=0, observaciones=? WHERE id=?")
-                        ->execute([$hora_entrada, $hora_salida, $estado, $obs, $existeId]);
+                    $pdo->prepare("UPDATE asistencias SET hora_entrada=?, hora_salida=?, estado_asistencia=?, cierre_automatico=0, observaciones=?, usuario_id=? WHERE id=?")
+                        ->execute([$hora_entrada, $hora_salida, $estado, $obs, $usrGuardar, $existeId]);
                     registrarHistorial($pdo, 'Asistencias', 'ACTUALIZAR', "Actualizó novedad automáticamente el $fecha.", $existeId);
                     $pdo->commit();
                     header("Location: asistencias.php?fecha_filtro=" . urlencode($fecha) . "&msg=auto_editado");
@@ -328,8 +326,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $pdo->rollBack(); http_response_code(403);
                         die("Acceso denegado (HTTP 403): Sin permiso para registrar asistencias.");
                     }
-                    $pdo->prepare("INSERT INTO asistencias (personal_id, fecha, hora_entrada, hora_salida, estado_asistencia, observaciones) VALUES (?, ?, ?, ?, ?, ?)")
-                        ->execute([$personal_id, $fecha, $hora_entrada, $hora_salida, $estado, $obs]);
+                    $pdo->prepare("INSERT INTO asistencias (personal_id, fecha, hora_entrada, hora_salida, estado_asistencia, observaciones, usuario_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+                        ->execute([$personal_id, $fecha, $hora_entrada, $hora_salida, $estado, $obs, $usrGuardar]);
                     registrarHistorial($pdo, 'Asistencias', 'CREAR', "Registró $estado el $fecha.", $pdo->lastInsertId());
                     $pdo->commit();
                     header("Location: asistencias.php?fecha_filtro=" . urlencode($fecha) . "&msg=creado");
@@ -346,8 +344,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     header("Location: asistencias.php?fecha_filtro=" . urlencode($fecha) . "&msg=error_datos");
                     exit;
                 }
-                $pdo->prepare("UPDATE asistencias SET personal_id=?, fecha=?, hora_entrada=?, hora_salida=?, estado_asistencia=?, cierre_automatico=0, observaciones=? WHERE id=?")
-                    ->execute([$personal_id, $fecha, $hora_entrada, $hora_salida, $estado, $obs, $id]);
+                $pdo->prepare("UPDATE asistencias SET personal_id=?, fecha=?, hora_entrada=?, hora_salida=?, estado_asistencia=?, cierre_automatico=0, observaciones=?, usuario_id=? WHERE id=?")
+                    ->execute([$personal_id, $fecha, $hora_entrada, $hora_salida, $estado, $obs, $usrGuardar, $id]);
                 registrarHistorial($pdo, 'Asistencias', 'ACTUALIZAR', "Actualizó novedad de $estado.", $id);
                 $pdo->commit();
                 header("Location: asistencias.php?fecha_filtro=" . urlencode($fecha) . "&msg=editado");
@@ -391,7 +389,7 @@ $asistencias = $pdo->prepare("
     LEFT JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
     LEFT JOIN cat_tipos_personal t ON c.cat_tipo_personal_id = t.id
     WHERE a.fecha = ? 
-    GROUP BY a.id, a.personal_id, a.fecha, a.hora_entrada, a.hora_salida, a.estado_asistencia, a.cierre_automatico, a.observaciones, p.nombres, p.apellidos, p.cedula
+    GROUP BY a.id, a.personal_id, a.fecha, a.hora_entrada, a.hora_salida, a.estado_asistencia, a.cierre_automatico, a.observaciones, a.usuario_id, p.nombres, p.apellidos, p.cedula
     ORDER BY a.id DESC
 ");
 $asistencias->execute([$fechaFiltro]);
@@ -453,18 +451,7 @@ $stmtSem->execute([$dia_inicio, $dia_fin]);
 $diasSemaforo = [];
 foreach ($stmtSem->fetchAll(PDO::FETCH_ASSOC) as $s) $diasSemaforo[$s['fecha']] = $s;
 
-// Nombres y abreviaturas para los 7 días
-$diasSemanaCatalogo = [
-    1 => ['abr' => 'LUN', 'nombre' => 'Lunes'],
-    2 => ['abr' => 'MAR', 'nombre' => 'Martes'],
-    3 => ['abr' => 'MIÉ', 'nombre' => 'Miércoles'],
-    4 => ['abr' => 'JUE', 'nombre' => 'Jueves'],
-    5 => ['abr' => 'VIE', 'nombre' => 'Viernes'],
-    6 => ['abr' => 'SÁB', 'nombre' => 'Sábado'],
-    7 => ['abr' => 'DOM', 'nombre' => 'Domingo']
-];
-
-// Generar texto descriptivo de los días activos
+// Generar texto descriptivo de los días activos desde config_dias_cierre
 if (count($diasActivosArray) === 7) {
     $resumenDiasTexto = 'Toda la semana (Lun–Dom)';
 } elseif ($diasActivosArray === [1,2,3,4,5]) {
@@ -498,7 +485,6 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
 .day-card:hover { transform: translateY(-3px); }
 .dot-indicator { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 
-/* 7 CUADROS AZULES DE DÍAS DE LA SEMANA */
 .grid-7-dias {
     display: grid;
     grid-template-columns: repeat(7, 1fr);
@@ -766,7 +752,7 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
 </div></div></div>
 <?php endif; ?>
 
-<!-- MODAL HORARIO DE JORNADA CON 7 CUADROS AZULES DE DÍAS -->
+<!-- MODAL HORARIO DE JORNADA CON 7 CUADROS AZULES DE DÍAS (1FN EN config_dias_cierre) -->
 <?php if ($puedeConfigHorarioCierre): ?>
 <div class="modal fade" id="modalHorarioJornada" tabindex="-1">
     <div class="modal-dialog modal-dialog-centered">

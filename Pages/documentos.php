@@ -4,11 +4,36 @@ require_once '../PHP/connection.php';
 // 1. PROTECCIÓN RBAC DE LA VISTA (HTTP 403)
 exigirAccesoVista($pdo, '/Pages/documentos.php', 'LEER');
 $usuario_actual_id = (int)($_SESSION['admin_id'] ?? 0);
+$usrGuardar = ($usuario_actual_id > 0) ? $usuario_actual_id : null;
 
 $puedeCrear    = tienePermisoVista($pdo, $usuario_actual_id, '/Pages/documentos.php', 'CREAR');
 $puedeEditar   = tienePermisoVista($pdo, $usuario_actual_id, '/Pages/documentos.php', 'EDITAR');
 $puedeEliminar = tienePermisoVista($pdo, $usuario_actual_id, '/Pages/documentos.php', 'ELIMINAR');
 $esSuperAdmin  = ((int)($_SESSION['rol_id'] ?? 0) === 1 || strcasecmp($_SESSION['rol_nombre'] ?? '', 'SuperAdmin') === 0);
+
+$tiposPermitidos = obtenerTiposPersonalPermitidos($pdo, $usuario_actual_id, 'LEER');
+$verCronograma   = tienePermisoVista($pdo, $usuario_actual_id, '/Pages/cronograma.php', 'LEER');
+$verAsistencias  = tienePermisoVista($pdo, $usuario_actual_id, '/Pages/asistencias.php', 'LEER');
+
+// Helper interno anti-IDOR: verifica si un trabajador pertenece a una categoría autorizada
+$validarPersonalAutorizado = function($personalId) use ($pdo, $esSuperAdmin, $tiposPermitidos) {
+    $stP = $pdo->prepare("
+        SELECT p.id, MAX(c.cat_tipo_personal_id) AS tipo_pers
+        FROM personal p
+        LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
+        LEFT JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+        WHERE p.id = ?
+        GROUP BY p.id
+        LIMIT 1
+    ");
+    $stP->execute([$personalId]);
+    $row = $stP->fetch(PDO::FETCH_ASSOC);
+    if (!$row) return false;
+    if ($esSuperAdmin) return true;
+    $tPers = (int)($row['tipo_pers'] ?? 0);
+    if ($tPers > 0) return in_array($tPers, $tiposPermitidos, true);
+    return !empty($tiposPermitidos);
+};
 
 // 2. PROCESAMIENTO POST (SUBIDA, ASOCIACIÓN, ELIMINACIÓN Y CIFRADO MANUAL)
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -87,13 +112,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             if ($tabla_destino === 'personal') {
-                $chkP = $pdo->prepare("SELECT id FROM personal WHERE id = ? LIMIT 1");
-                $chkP->execute([$registro_id]);
-                if (!$chkP->fetchColumn()) {
+                if (!$validarPersonalAutorizado($registro_id)) {
                     header("Location: documentos.php?msg=err_destino");
                     exit;
                 }
             } elseif ($tabla_destino === 'cronograma_eventos') {
+                if (!$esSuperAdmin && !$verCronograma) {
+                    http_response_code(403);
+                    die("Acceso denegado (HTTP 403): Sin permiso sobre actividades del cronograma.");
+                }
                 $chkE = $pdo->prepare("SELECT id FROM cronograma_eventos WHERE id = ? LIMIT 1");
                 $chkE->execute([$registro_id]);
                 if (!$chkE->fetchColumn()) {
@@ -127,8 +154,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 encriptarArchivoLocal($rutaFinal);
 
                 $pdo->beginTransaction();
-                $stmtDoc = $pdo->prepare("INSERT INTO documentos (cat_tipo_documento_id, codigo_archivo, nombre_original, ruta_archivo, mime_type, tamano_bytes, hash_verificacion) VALUES (?, ?, ?, ?, ?, ?, ?)");
-                $stmtDoc->execute([$tipoDocId, $codigo, $nombreOrig, $rutaRelativaBD, $mime, $tamano, $hash]);
+                $stmtDoc = $pdo->prepare("INSERT INTO documentos (cat_tipo_documento_id, codigo_archivo, nombre_original, ruta_archivo, mime_type, tamano_bytes, hash_verificacion, usuario_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+                $stmtDoc->execute([$tipoDocId, $codigo, $nombreOrig, $rutaRelativaBD, $mime, $tamano, $hash, $usrGuardar]);
                 $docId = (int)$pdo->lastInsertId();
 
                 if ($tabla_destino === 'personal') {
@@ -176,13 +203,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             if ($tabla_destino === 'personal') {
-                $chkP = $pdo->prepare("SELECT id FROM personal WHERE id = ? LIMIT 1");
-                $chkP->execute([$registro_id]);
-                if (!$chkP->fetchColumn()) {
+                if (!$validarPersonalAutorizado($registro_id)) {
                     header("Location: documentos.php?msg=err_destino");
                     exit;
                 }
             } elseif ($tabla_destino === 'cronograma_eventos') {
+                if (!$esSuperAdmin && !$verCronograma) {
+                    http_response_code(403);
+                    die("Acceso denegado (HTTP 403): Sin permiso sobre actividades del cronograma.");
+                }
                 $chkE = $pdo->prepare("SELECT id FROM cronograma_eventos WHERE id = ? LIMIT 1");
                 $chkE->execute([$registro_id]);
                 if (!$chkE->fetchColumn()) {
@@ -255,8 +284,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// 3. CONSULTAS Y ANÁLISIS DE ESTADO CRIPTOGRÁFICO
-$documentos = $pdo->query("
+// 3. CONSULTAS Y ANÁLISIS DE ESTADO CRIPTOGRÁFICO (CON FILTRO RBAC POR TIPO DE PERSONAL)
+$documentosRaw = $pdo->query("
     SELECT d.*, td.clave, td.nombre as tipo_nombre
     FROM documentos d
     JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id
@@ -271,6 +300,13 @@ $enlacesRaw = $pdo->query("
                WHEN de.asistencia_id IS NOT NULL THEN 'asistencias'
                ELSE 'institucional'
            END AS tabla_destino,
+           (
+               SELECT c.cat_tipo_personal_id
+               FROM personal_cargos pc
+               JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+               WHERE pc.personal_id = de.personal_id AND pc.estado_cargo = 'Vigente'
+               LIMIT 1
+           ) AS cat_tipo_personal_id,
            CONCAT(p.apellidos, ', ', p.nombres, ' (V-', p.cedula, ')') as nombre_personal,
            CONCAT(ce.titulo, ' (', DATE_FORMAT(ce.fecha, '%d/%m/%Y'), ')') as nombre_evento,
            DATE_FORMAT(a.fecha, '%d/%m/%Y') as fecha_asistencia
@@ -280,9 +316,49 @@ $enlacesRaw = $pdo->query("
     LEFT JOIN asistencias a ON de.asistencia_id = a.id
 ")->fetchAll(PDO::FETCH_ASSOC);
 
-$enlacesPorDoc = [];
+$enlacesPorDocTodos = [];
 foreach ($enlacesRaw as $e) {
-    $enlacesPorDoc[$e['documento_id']][] = $e;
+    $enlacesPorDocTodos[(int)$e['documento_id']][] = $e;
+}
+
+$documentos = [];
+$enlacesPorDoc = [];
+
+foreach ($documentosRaw as $doc) {
+    $dId = (int)$doc['id'];
+    $vinculosDoc = $enlacesPorDocTodos[$dId] ?? [];
+
+    if ($esSuperAdmin) {
+        $documentos[] = $doc;
+        $enlacesPorDoc[$dId] = $vinculosDoc;
+    } else {
+        if (empty($vinculosDoc)) {
+            $documentos[] = $doc;
+            $enlacesPorDoc[$dId] = [];
+            continue;
+        }
+
+        $vinculosPermitidos = [];
+        foreach ($vinculosDoc as $v) {
+            if ($v['tabla_destino'] === 'institucional') {
+                $vinculosPermitidos[] = $v;
+            } elseif ($v['tabla_destino'] === 'personal') {
+                $tPers = (int)($v['cat_tipo_personal_id'] ?? 0);
+                if (($tPers > 0 && in_array($tPers, $tiposPermitidos, true)) || ($tPers === 0 && !empty($tiposPermitidos))) {
+                    $vinculosPermitidos[] = $v;
+                }
+            } elseif ($v['tabla_destino'] === 'cronograma_eventos' && $verCronograma) {
+                $vinculosPermitidos[] = $v;
+            } elseif ($v['tabla_destino'] === 'asistencias' && $verAsistencias) {
+                $vinculosPermitidos[] = $v;
+            }
+        }
+
+        if (!empty($vinculosPermitidos)) {
+            $documentos[] = $doc;
+            $enlacesPorDoc[$dId] = $vinculosPermitidos;
+        }
+    }
 }
 
 $totalDocs = count($documentos);
@@ -304,7 +380,7 @@ foreach ($documentos as $idx => $doc) {
 $tamanoMB = number_format($totalBytes / 1048576, 2);
 
 $tiposDoc = $pdo->query("SELECT * FROM cat_tipos_documentos ORDER BY clave ASC")->fetchAll();
-$listaEventos = ($puedeCrear || $puedeEditar)
+$listaEventos = (($puedeCrear || $puedeEditar) && ($esSuperAdmin || $verCronograma))
     ? $pdo->query("SELECT id, titulo, fecha FROM cronograma_eventos ORDER BY fecha DESC LIMIT 50")->fetchAll()
     : [];
 
@@ -344,7 +420,7 @@ include '../Includes/sidebar.php';
         'cifrado_ok'  => ['success', '¡Migración completada! Se cifraron ' . intval($_GET['cif'] ?? 0) . ' archivo(s) con AES-256-GCM. (' . intval($_GET['ya'] ?? 0) . ' ya estaban cifrados).'],
         'err_archivo' => ['warning', 'Debe seleccionar un archivo válido.'],
         'err_ext'     => ['danger', 'Archivo rechazado: extensión o formato no permitido.'],
-        'err_destino' => ['warning', 'Debes seleccionar a una persona o evento válido de la lista.']
+        'err_destino' => ['warning', 'Debes seleccionar a una persona o evento autorizado válido de la lista.']
     ];
     if (isset($msgs[$_GET['msg']])): $m = $msgs[$_GET['msg']]; ?>
         <div class="alert alert-<?= $m[0] ?> alert-dismissible fade show shadow-sm py-2">
@@ -412,8 +488,12 @@ include '../Includes/sidebar.php';
                 <select id="filtroEntidadDoc" class="form-select border-0 shadow-sm">
                     <option value="todos">Todos los Documentos</option>
                     <option value="institucional">Documentos Generales de la Institución</option>
+                    <?php if ($esSuperAdmin || !empty($tiposPermitidos)): ?>
                     <option value="personal">Documentos de Trabajadores</option>
+                    <?php endif; ?>
+                    <?php if ($esSuperAdmin || $verCronograma): ?>
                     <option value="cronograma_eventos">Documentos de Actividades / Eventos</option>
+                    <?php endif; ?>
                 </select>
             </div>
         </div>
@@ -439,7 +519,7 @@ include '../Includes/sidebar.php';
                     <?php foreach ($documentos as $d): 
                         $esImagen = strpos($d['mime_type'], 'image/') === 0;
                         $esPdf = $d['mime_type'] === 'application/pdf';
-                        $vinculos = $enlacesPorDoc[$d['id']] ?? [];
+                        $vinculos = $enlacesPorDoc[(int)$d['id']] ?? [];
                         $entidadesLista = implode(',', array_unique(array_column($vinculos, 'tabla_destino')));
                     ?>
                     <tr class="fila-doc" data-tipo="<?= htmlspecialchars($d['clave']) ?>" data-entidad="<?= htmlspecialchars($entidadesLista) ?>">
@@ -628,8 +708,12 @@ include '../Includes/sidebar.php';
                     <label class="form-label small fw-bold">3. ¿A quién pertenece este archivo?</label>
                     <select name="tabla_destino" id="subir_destino" class="form-select shadow-sm" onchange="toggleDestinoSubir()" required>
                         <option value="institucional">Documento General de la Institución</option>
+                        <?php if ($esSuperAdmin || !empty($tiposPermitidos)): ?>
                         <option value="personal">A un Trabajador</option>
+                        <?php endif; ?>
+                        <?php if ($esSuperAdmin || $verCronograma): ?>
                         <option value="cronograma_eventos">A una Actividad o Evento</option>
+                        <?php endif; ?>
                     </select>
                 </div>
 
@@ -678,8 +762,13 @@ include '../Includes/sidebar.php';
                 <div class="mb-3">
                     <label class="form-label small fw-bold">Asociar con:</label>
                     <select name="tabla_destino" id="vinc_destino" class="form-select shadow-sm" onchange="toggleDestinoVincular()">
-                        <option value="personal">Un Trabajador</option>
+                        <option value="institucional">Documento General de la Institución</option>
+                        <?php if ($esSuperAdmin || !empty($tiposPermitidos)): ?>
+                        <option value="personal" selected>Un Trabajador</option>
+                        <?php endif; ?>
+                        <?php if ($esSuperAdmin || $verCronograma): ?>
                         <option value="cronograma_eventos">Una Actividad o Evento</option>
+                        <?php endif; ?>
                     </select>
                 </div>
 

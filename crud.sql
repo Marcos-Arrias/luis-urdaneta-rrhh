@@ -1,5 +1,5 @@
 -- =========================================================================
--- SISTEMA DE GESTIÓN DE RRHH - U.E.N. LUIS URDANETA (ESQUEMA RBAC + 3FN)
+-- SISTEMA DE GESTIÓN DE RRHH - U.E.N. LUIS URDANETA (RBAC + 3FN ESTRICTA)
 -- Compatible con MySQL 8.0+ / MariaDB 10.4+ (XAMPP)
 -- =========================================================================
 
@@ -40,9 +40,11 @@ CREATE TABLE `modulo` (
 
 CREATE TABLE `vistas` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `modulo_id` INT NOT NULL,
   `nombre_vista` VARCHAR(80) NOT NULL,
   `ruta_acceso` VARCHAR(120) NOT NULL UNIQUE,
-  `descripcion` VARCHAR(255) DEFAULT NULL
+  `descripcion` VARCHAR(255) DEFAULT NULL,
+  CONSTRAINT `fk_vistas_modulo` FOREIGN KEY (`modulo_id`) REFERENCES `modulo`(`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `permisos` (
@@ -115,8 +117,16 @@ CREATE TABLE `configuracion_sistema` (
   `actualizado_en` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE `config_dias_cierre` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `dia_iso` TINYINT NOT NULL UNIQUE,
+  `nombre_dia` VARCHAR(15) NOT NULL,
+  `abreviatura` VARCHAR(5) NOT NULL,
+  `activo` TINYINT(1) NOT NULL DEFAULT 1
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- -------------------------------------------------------------------------
--- 2. CATÁLOGOS DE NEGOCIO NORMALIZADOS (10 TABLAS)
+-- 2. CATÁLOGOS DE NEGOCIO NORMALIZADOS (11 TABLAS)
 -- -------------------------------------------------------------------------
 
 CREATE TABLE `cat_municipios` (
@@ -170,6 +180,11 @@ CREATE TABLE `cat_patologias` (
   UNIQUE KEY `uk_tn` (`tipo`, `nombre`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE `cat_medicamentos` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `nombre` VARCHAR(150) NOT NULL UNIQUE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE `cat_tipos_documentos` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `clave` CHAR(3) NOT NULL UNIQUE,
@@ -184,7 +199,7 @@ CREATE TABLE `cat_roles_participacion` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- -------------------------------------------------------------------------
--- 3. ENTIDADES DE NEGOCIO RRHH 3FN (12 TABLAS + FK ESTRICTAS + ARCO EXCLUSIVO)
+-- 3. ENTIDADES DE NEGOCIO RRHH 3FN (13 TABLAS + FK ESTRICTAS + ARCO EXCLUSIVO)
 -- -------------------------------------------------------------------------
 
 CREATE TABLE `personal` (
@@ -195,8 +210,10 @@ CREATE TABLE `personal` (
   `fecha_nacimiento` DATE DEFAULT NULL,
   `fecha_ingreso` DATE NOT NULL,
   `estado_laboral` ENUM('Activo','Permiso','Reposo','Inactivo','Jubilado') DEFAULT 'Activo',
+  `usuario_id` INT NULL,
   `fecha_registro` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  KEY `idx_pers_est_ape` (`estado_laboral`, `apellidos`)
+  KEY `idx_pers_est_ape` (`estado_laboral`, `apellidos`),
+  CONSTRAINT `fk_pers_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `personal_cargos` (
@@ -228,7 +245,7 @@ CREATE TABLE `personal_datos_adicionales` (
   `talla_pantalon` VARCHAR(10) DEFAULT NULL,
   `talla_calzado` VARCHAR(10) DEFAULT NULL,
   `cat_banco_id` INT DEFAULT NULL,
-  `cuenta_bancaria` VARCHAR(30) DEFAULT NULL,
+  `cuenta_sufijo` VARCHAR(30) DEFAULT NULL,
   `etnia` VARCHAR(50) DEFAULT NULL,
   `fecha_ingreso_mppe` DATE DEFAULT NULL,
   `cat_dependencia_id` INT DEFAULT NULL,
@@ -248,11 +265,20 @@ CREATE TABLE `personal_salud_patologias` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `personal_id` INT NOT NULL,
   `cat_patologia_id` INT NOT NULL,
-  `medicamento_permanente` VARCHAR(150) DEFAULT NULL,
   `observaciones` TEXT DEFAULT NULL,
   UNIQUE KEY `uk_pp` (`personal_id`, `cat_patologia_id`),
   CONSTRAINT `fk_psp_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_psp_pat` FOREIGN KEY (`cat_patologia_id`) REFERENCES `cat_patologias`(`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE `personal_medicamentos` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `personal_id` INT NOT NULL,
+  `cat_medicamento_id` INT NOT NULL,
+  `observaciones` VARCHAR(255) DEFAULT NULL,
+  UNIQUE KEY `uk_pm` (`personal_id`, `cat_medicamento_id`),
+  CONSTRAINT `fk_pm_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_pm_med` FOREIGN KEY (`cat_medicamento_id`) REFERENCES `cat_medicamentos`(`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `documentos` (
@@ -264,8 +290,10 @@ CREATE TABLE `documentos` (
   `mime_type` VARCHAR(100) NOT NULL,
   `tamano_bytes` BIGINT DEFAULT 0,
   `hash_verificacion` VARCHAR(64) DEFAULT NULL,
+  `usuario_id` INT NULL,
   `fecha_subida` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT `fk_doc_tipo` FOREIGN KEY (`cat_tipo_documento_id`) REFERENCES `cat_tipos_documentos`(`id`) ON DELETE RESTRICT
+  CONSTRAINT `fk_doc_tipo` FOREIGN KEY (`cat_tipo_documento_id`) REFERENCES `cat_tipos_documentos`(`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_doc_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `asistencias` (
@@ -277,9 +305,11 @@ CREATE TABLE `asistencias` (
   `estado_asistencia` ENUM('Presente','Ausente','Retardo','Falta Justificada') NOT NULL,
   `cierre_automatico` TINYINT(1) NOT NULL DEFAULT 0,
   `observaciones` VARCHAR(255) DEFAULT NULL,
+  `usuario_id` INT NULL,
   UNIQUE KEY `asistencia_unica` (`personal_id`, `fecha`),
   KEY `idx_asis_fecha_est` (`fecha`, `estado_asistencia`),
-  CONSTRAINT `fk_asis_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE
+  CONSTRAINT `fk_asis_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_asis_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `horarios_laborales` (
@@ -290,7 +320,9 @@ CREATE TABLE `horarios_laborales` (
   `hora_fin` TIME NOT NULL,
   `actividad` VARCHAR(150) NOT NULL,
   `color_fondo` VARCHAR(50) DEFAULT 'bg-primary',
-  CONSTRAINT `fk_hor_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE
+  `usuario_id` INT NULL,
+  CONSTRAINT `fk_hor_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_hor_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `cronograma_eventos` (
@@ -309,20 +341,23 @@ CREATE TABLE `cronograma_participantes` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `cronograma_evento_id` INT NOT NULL,
   `personal_id` INT NOT NULL,
-  `rol_participacion` VARCHAR(60) NOT NULL DEFAULT 'Asistente',
+  `cat_rol_participacion_id` INT NOT NULL DEFAULT 3,
   UNIQUE KEY `uk_ep` (`cronograma_evento_id`, `personal_id`),
-  CONSTRAINT `fk_cp_ev` FOREIGN KEY (`cronograma_evento_id`) REFERENCES `cronograma_eventos`(`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_cp_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE
+  CONSTRAINT `fk_cp_ev`   FOREIGN KEY (`cronograma_evento_id`)     REFERENCES `cronograma_eventos`(`id`)      ON DELETE CASCADE,
+  CONSTRAINT `fk_cp_pers` FOREIGN KEY (`personal_id`)              REFERENCES `personal`(`id`)                ON DELETE CASCADE,
+  CONSTRAINT `fk_cp_rol`  FOREIGN KEY (`cat_rol_participacion_id`) REFERENCES `cat_roles_participacion`(`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `organigrama_jerarquia` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `personal_id` INT NOT NULL UNIQUE,
   `personal_jefe_id` INT DEFAULT NULL,
+  `usuario_id` INT NULL,
   `fecha_asignacion` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `estado_jerarquia` ENUM('Vigente','Reasignado') DEFAULT 'Vigente',
   CONSTRAINT `fk_org_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_org_jefe` FOREIGN KEY (`personal_jefe_id`) REFERENCES `personal`(`id`) ON DELETE SET NULL
+  CONSTRAINT `fk_org_jefe` FOREIGN KEY (`personal_jefe_id`) REFERENCES `personal`(`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_org_usr`  FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `documentos_enlaces` (
@@ -355,8 +390,16 @@ CREATE TABLE `documentos_enlaces` (
 
 INSERT INTO `configuracion_sistema` (`clave`, `valor`, `descripcion`) VALUES
 ('hora_inicio_jornada', '07:00:00', 'Hora oficial de inicio de la jornada laboral'),
-('hora_fin_jornada', '18:00:00', 'Hora oficial de cierre automático de la jornada laboral'),
-('dias_cierre_jornada', '1,2,3,4,5', 'Días aplicables para el cierre automático (1=Lun .. 7=Dom)');
+('hora_fin_jornada', '18:00:00', 'Hora oficial de cierre automático de la jornada laboral');
+
+INSERT INTO `config_dias_cierre` (`id`, `dia_iso`, `nombre_dia`, `abreviatura`, `activo`) VALUES
+(1, 1, 'Lunes',     'LUN', 1),
+(2, 2, 'Martes',    'MAR', 1),
+(3, 3, 'Miércoles', 'MIÉ', 1),
+(4, 4, 'Jueves',    'JUE', 1),
+(5, 5, 'Viernes',   'VIE', 1),
+(6, 6, 'Sábado',    'SÁB', 0),
+(7, 7, 'Domingo',   'DOM', 0);
 
 INSERT INTO `cat_municipios` (`id`, `nombre`) VALUES
 (1, 'Maracaibo'), (2, 'San Francisco');
@@ -397,6 +440,11 @@ INSERT INTO `cat_patologias` (`id`, `tipo`, `nombre`) VALUES
 (3, 'Enfermedad Crónica', 'Diabetes Tipo II'),
 (4, 'Alergia', 'Polvo / Ácaros');
 
+INSERT INTO `cat_medicamentos` (`id`, `nombre`) VALUES
+(1, 'Losartán 50mg'),
+(2, 'Loratadina según indicación'),
+(3, 'Metformina 850mg');
+
 INSERT INTO `cat_tipos_documentos` (`id`, `clave`, `nombre`) VALUES
 (1, 'CED', 'Cédula de Identidad'),
 (2, 'FOT', 'Fotografía Tamaño Carnet'),
@@ -406,11 +454,11 @@ INSERT INTO `cat_tipos_documentos` (`id`, `clave`, `nombre`) VALUES
 (6, 'MEM', 'Memorándum o Acta Institucional'),
 (7, 'OTR', 'Otro Documento');
 
-INSERT INTO `cat_roles_participacion` (`nombre`, `color_badge`, `es_sistema`) VALUES
-('Organizador', 'primary', 1),
-('Ponente', 'info', 1),
-('Asistente', 'secondary', 1),
-('Apoyo', 'warning', 1);
+INSERT INTO `cat_roles_participacion` (`id`, `nombre`, `color_badge`, `es_sistema`) VALUES
+(1, 'Organizador', 'primary', 1),
+(2, 'Ponente', 'info', 1),
+(3, 'Asistente', 'secondary', 1),
+(4, 'Apoyo', 'warning', 1);
 
 -- -------------------------------------------------------------------------
 -- 5. POBLADO DE MATRIZ RBAC JERÁRQUICA
@@ -426,21 +474,21 @@ INSERT INTO `modulo` (`id`, `nombre_modulo`, `descripcion`, `icono`, `orden`) VA
 (2, 'Gestión',  'Horarios, control diario de asistencias, eventos y archivos', 'bi-kanban', 2),
 (3, 'Sistema',  'Auditoría, ajustes visuales, respaldos y administración de accesos', 'bi-gear', 3);
 
-INSERT INTO `vistas` (`id`, `nombre_vista`, `ruta_acceso`, `descripcion`) VALUES
-(1,  'Dashboard',               '/Pages/dashboard.php',           'bi-speedometer2'),
-(2,  'Personal Docente',        '/Pages/personal.php?tipo=1',     'bi-book'),
-(3,  'Personal Administrativo', '/Pages/personal.php?tipo=2',     'bi-pc-display'),
-(4,  'Personal Obrero',         '/Pages/personal.php?tipo=3',     'bi-tools'),
-(5,  'Organigrama',             '/Pages/organigrama.php',         'bi-diagram-3'),
-(6,  'Calendario Laboral',      '/Pages/calendario.php',          'bi-calendar3'),
-(7,  'Control Asistencias',     '/Pages/asistencias.php',         'bi-person-check'),
-(8,  'Cronograma',              '/Pages/cronograma.php',          'bi-calendar-event'),
-(9,  'Archivo Digital',         '/Pages/documentos.php',          'bi-folder2-open'),
-(10, 'Auditoría',               '/Pages/historial.php',           'bi-clock-history'),
-(11, 'Configuración',           '/Pages/configuracion.php',       'bi-gear'),
-(12, 'Usuarios y Roles',        '/Pages/usuarios_roles.php',      'bi-shield-lock'),
-(13, 'Exportar Reportes',       '/PHP/exportar.php',              'bi-cloud-arrow-down'),
-(14, 'Importar Datos',          '/PHP/importar.php',              'bi-cloud-arrow-up');
+INSERT INTO `vistas` (`id`, `modulo_id`, `nombre_vista`, `ruta_acceso`, `descripcion`) VALUES
+(1,  1, 'Dashboard',               '/Pages/dashboard.php',           'bi-speedometer2'),
+(2,  1, 'Personal Docente',        '/Pages/personal.php?tipo=1',     'bi-book'),
+(3,  1, 'Personal Administrativo', '/Pages/personal.php?tipo=2',     'bi-pc-display'),
+(4,  1, 'Personal Obrero',         '/Pages/personal.php?tipo=3',     'bi-tools'),
+(5,  1, 'Organigrama',             '/Pages/organigrama.php',         'bi-diagram-3'),
+(6,  2, 'Calendario Laboral',      '/Pages/calendario.php',          'bi-calendar3'),
+(7,  2, 'Control Asistencias',     '/Pages/asistencias.php',         'bi-person-check'),
+(8,  2, 'Cronograma',              '/Pages/cronograma.php',          'bi-calendar-event'),
+(9,  2, 'Archivo Digital',         '/Pages/documentos.php',          'bi-folder2-open'),
+(10, 3, 'Auditoría',               '/Pages/historial.php',           'bi-clock-history'),
+(11, 3, 'Configuración',           '/Pages/configuracion.php',       'bi-gear'),
+(12, 3, 'Usuarios y Roles',        '/Pages/usuarios_roles.php',      'bi-shield-lock'),
+(13, 3, 'Exportar Reportes',       '/PHP/exportar.php',              'bi-cloud-arrow-down'),
+(14, 3, 'Importar Datos',          '/PHP/importar.php',              'bi-cloud-arrow-up');
 
 INSERT INTO `permisos` (`id`, `nombre_permiso`, `descripcion`) VALUES
 (1, 'LEER',     'Visualizar módulo, listado o expediente'),
@@ -501,13 +549,13 @@ INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `perm
 -- 6. DATOS DE PRUEBA DEL NEGOCIO
 -- -------------------------------------------------------------------------
 
-INSERT INTO `personal` (`id`, `cedula`, `nombres`, `apellidos`, `fecha_nacimiento`, `fecha_ingreso`, `estado_laboral`) VALUES
-(1, '12458963', 'María Elena',   'González de Pérez',    DATE_SUB(CURDATE(), INTERVAL 45 YEAR), '2012-09-16', 'Activo'),
-(2, '15789412', 'Carlos Eduardo','Méndez Rojas',         '1984-05-12', '2016-02-01', 'Activo'),
-(3, '18234567', 'Ana Sofía',     'Rodríguez Villalobos', '1988-11-20', '2018-10-01', 'Activo'),
-(4, '19567123', 'Luis Alberto',  'Fernández Quintero',   '1990-03-08', '2020-01-15', 'Activo'),
-(5, '16890321', 'José Gregorio', 'Briceño Morales',      '1982-08-25', '2015-05-10', 'Activo'),
-(6, '14321987', 'Carmen Luisa',  'Pirela Soto',          '1979-07-04', '2014-09-15', 'Reposo');
+INSERT INTO `personal` (`id`, `cedula`, `nombres`, `apellidos`, `fecha_nacimiento`, `fecha_ingreso`, `estado_laboral`, `usuario_id`) VALUES
+(1, '12458963', 'María Elena',   'González de Pérez',    DATE_SUB(CURDATE(), INTERVAL 45 YEAR), '2012-09-16', 'Activo', 1),
+(2, '15789412', 'Carlos Eduardo','Méndez Rojas',         '1984-05-12', '2016-02-01', 'Activo', 1),
+(3, '18234567', 'Ana Sofía',     'Rodríguez Villalobos', '1988-11-20', '2018-10-01', 'Activo', 1),
+(4, '19567123', 'Luis Alberto',  'Fernández Quintero',   '1990-03-08', '2020-01-15', 'Activo', 1),
+(5, '16890321', 'José Gregorio', 'Briceño Morales',      '1982-08-25', '2015-05-10', 'Activo', 1),
+(6, '14321987', 'Carmen Luisa',  'Pirela Soto',          '1979-07-04', '2014-09-15', 'Reposo', 1);
 
 INSERT INTO `personal_cargos` (`personal_id`, `cat_cargo_area_id`, `fecha_asignacion`, `estado_cargo`) VALUES
 (1, 3, '2012-09-16', 'Vigente'),
@@ -531,53 +579,58 @@ INSERT INTO `personal_contactos` (`personal_id`, `tipo_contacto`, `valor`) VALUE
 
 INSERT INTO `personal_datos_adicionales` (
   `personal_id`, `estado_civil`, `cantidad_hijos`, `nivel_academico`, `tipo_sangre`,
-  `talla_camisa`, `talla_pantalon`, `talla_calzado`, `cat_banco_id`, `cuenta_bancaria`,
+  `talla_camisa`, `talla_pantalon`, `talla_calzado`, `cat_banco_id`, `cuenta_sufijo`,
   `etnia`, `fecha_ingreso_mppe`, `cat_dependencia_id`, `turno`, `cat_cargo_nominal_id`,
   `horas_laborales`, `cat_parroquia_id`, `centro_votacion`
 ) VALUES
-(1, 'Casado/a', 2, 'Magíster en Gerencia Educativa', 'O+', 'M', '30', '38', 1, '01020111223344556677', 'No Aplica', '2010-09-16', 2, 'Completo', 2, 40, 2, 'U.E.N. Luis Urdaneta'),
-(2, 'Soltero/a', 1, 'TSU en Administración', 'A+', 'L', '32', '41', 2, '01050222334455667788', 'No Aplica', '2016-02-01', 2, 'Mañana', 2, 36, 1, 'E.B.N. Francisco Ochoa'),
-(3, 'Soltero/a', 0, 'Licenciada en Educación mención Biología', 'O-', 'S', '28', '37', 3, '01080333445566778899', 'Añú', '2018-10-01', 2, 'Mañana', 1, 36, 1, 'Liceo Rafael María Baralt'),
-(4, 'Casado/a', 1, 'Licenciado en Educación mención Matemáticas', 'B+', 'M', '32', '42', 4, '01340444556677889900', 'No Aplica', '2020-01-15', 2, 'Tarde', 1, 36, 3, 'U.E. Eduardo Mathías Lossada'),
-(5, 'Concubinato', 3, 'Bachiller en Ciencias', 'O+', 'XL', '36', '43', 1, '01020555667788990011', 'Wayúu', '2015-05-10', 2, 'Mañana', 3, 40, 3, 'U.E.N. San Francisco'),
-(6, 'Divorciado/a', 2, 'Licenciada en Educación Integral', 'A+', 'M', '30', '38', 1, '01020666778899001122', 'No Aplica', '2014-09-15', 1, 'Tarde', 1, 36, 2, 'U.E.N. Luis Urdaneta');
+(1, 'Casado/a', 2, 'Magíster en Gerencia Educativa', 'O+', 'M', '30', '38', 1, '0111223344556677', 'No Aplica', '2010-09-16', 2, 'Completo', 2, 40, 2, 'U.E.N. Luis Urdaneta'),
+(2, 'Soltero/a', 1, 'TSU en Administración', 'A+', 'L', '32', '41', 2, '0222334455667788', 'No Aplica', '2016-02-01', 2, 'Mañana', 2, 36, 1, 'E.B.N. Francisco Ochoa'),
+(3, 'Soltero/a', 0, 'Licenciada en Educación mención Biología', 'O-', 'S', '28', '37', 3, '0333445566778899', 'Añú', '2018-10-01', 2, 'Mañana', 1, 36, 1, 'Liceo Rafael María Baralt'),
+(4, 'Casado/a', 1, 'Licenciado en Educación mención Matemáticas', 'B+', 'M', '32', '42', 4, '0444556677889900', 'No Aplica', '2020-01-15', 2, 'Tarde', 1, 36, 3, 'U.E. Eduardo Mathías Lossada'),
+(5, 'Concubinato', 3, 'Bachiller en Ciencias', 'O+', 'XL', '36', '43', 1, '0555667788990011', 'Wayúu', '2015-05-10', 2, 'Mañana', 3, 40, 3, 'U.E.N. San Francisco'),
+(6, 'Divorciado/a', 2, 'Licenciada en Educación Integral', 'A+', 'M', '30', '38', 1, '0666778899001122', 'No Aplica', '2014-09-15', 1, 'Tarde', 1, 36, 2, 'U.E.N. Luis Urdaneta');
 
-INSERT INTO `personal_salud_patologias` (`personal_id`, `cat_patologia_id`, `medicamento_permanente`, `observaciones`) VALUES
-(1, 2, 'Losartán 50mg', 'Control cardiológico semestral'),
-(3, 1, NULL, 'Alergia severa a derivados de penicilina'),
-(5, 4, 'Loratadina según indicación', 'Sensibilidad al polvo'),
-(6, 3, 'Metformina 850mg', 'En reposo médico preventivo');
+INSERT INTO `personal_salud_patologias` (`personal_id`, `cat_patologia_id`, `observaciones`) VALUES
+(1, 2, 'Control cardiológico semestral'),
+(3, 1, 'Alergia severa a derivados de penicilina'),
+(5, 4, 'Sensibilidad al polvo'),
+(6, 3, 'En reposo médico preventivo');
 
-INSERT INTO `organigrama_jerarquia` (`personal_id`, `personal_jefe_id`, `estado_jerarquia`) VALUES
-(1, NULL, 'Vigente'),
-(2, 1, 'Vigente'),
-(3, 1, 'Vigente'),
-(4, 1, 'Vigente'),
-(5, 2, 'Vigente');
+INSERT INTO `personal_medicamentos` (`personal_id`, `cat_medicamento_id`) VALUES
+(1, 1),
+(5, 2),
+(6, 3);
 
-INSERT INTO `horarios_laborales` (`personal_id`, `dia_semana`, `hora_inicio`, `hora_fin`, `actividad`, `color_fondo`) VALUES
-(1, 'Lunes',     '07:30:00', '12:00:00', 'Dirección y Atención de Plantel', 'bg-primary'),
-(3, 'Lunes',     '07:30:00', '11:30:00', 'Cátedra Biología - 3er Año', 'bg-success'),
-(4, 'Martes',    '13:00:00', '17:00:00', 'Cátedra Matemáticas - 4to Año', 'bg-primary'),
-(2, 'Miércoles', '07:30:00', '12:30:00', 'Control de Expedientes MPPE', 'bg-secondary'),
-(5, 'Jueves',    '07:00:00', '13:00:00', 'Mantenimiento General de Planta Física', 'bg-warning text-dark');
+INSERT INTO `organigrama_jerarquia` (`personal_id`, `personal_jefe_id`, `usuario_id`, `estado_jerarquia`) VALUES
+(1, NULL, 1, 'Vigente'),
+(2, 1, 1, 'Vigente'),
+(3, 1, 1, 'Vigente'),
+(4, 1, 1, 'Vigente'),
+(5, 2, 1, 'Vigente');
+
+INSERT INTO `horarios_laborales` (`personal_id`, `dia_semana`, `hora_inicio`, `hora_fin`, `actividad`, `color_fondo`, `usuario_id`) VALUES
+(1, 'Lunes',     '07:30:00', '12:00:00', 'Dirección y Atención de Plantel', 'bg-primary', 1),
+(3, 'Lunes',     '07:30:00', '11:30:00', 'Cátedra Biología - 3er Año', 'bg-success', 1),
+(4, 'Martes',    '13:00:00', '17:00:00', 'Cátedra Matemáticas - 4to Año', 'bg-primary', 1),
+(2, 'Miércoles', '07:30:00', '12:30:00', 'Control de Expedientes MPPE', 'bg-secondary', 1),
+(5, 'Jueves',    '07:00:00', '13:00:00', 'Mantenimiento General de Planta Física', 'bg-warning text-dark', 1);
 
 INSERT INTO `cronograma_eventos` (`id`, `fecha`, `hora_inicio`, `hora_fin`, `titulo`, `descripcion`, `usuario_id`) VALUES
 (1, CURDATE(), '09:00:00', '10:30:00', 'Consejo Técnico Docente', 'Evaluación académica y organización de turnos del lapso.', 1),
 (2, DATE_ADD(CURDATE(), INTERVAL 2 DAY), '14:00:00', '16:00:00', 'Actualización de Expedientes MPPE', 'Recepción de títulos y constancias médicas en Secretaría.', 1);
 
-INSERT INTO `cronograma_participantes` (`cronograma_evento_id`, `personal_id`, `rol_participacion`) VALUES
-(1, 1, 'Organizador'),
-(1, 3, 'Ponente'),
-(1, 4, 'Asistente'),
-(2, 2, 'Organizador'),
-(2, 5, 'Apoyo');
+INSERT INTO `cronograma_participantes` (`cronograma_evento_id`, `personal_id`, `cat_rol_participacion_id`) VALUES
+(1, 1, 1),
+(1, 3, 2),
+(1, 4, 3),
+(2, 2, 1),
+(2, 5, 4);
 
-INSERT INTO `asistencias` (`personal_id`, `fecha`, `hora_entrada`, `hora_salida`, `estado_asistencia`, `cierre_automatico`, `observaciones`) VALUES
-(1, CURDATE(), '07:15:00', NULL, 'Presente', 0, 'Entrada registrada'),
-(2, CURDATE(), '07:25:00', NULL, 'Presente', 0, 'Entrada registrada'),
-(3, CURDATE(), '08:12:00', NULL, 'Retardo', 0, 'Retardo justificado'),
-(6, CURDATE(), NULL, NULL, 'Falta Justificada', 0, 'Reposo médico vigente');
+INSERT INTO `asistencias` (`personal_id`, `fecha`, `hora_entrada`, `hora_salida`, `estado_asistencia`, `cierre_automatico`, `observaciones`, `usuario_id`) VALUES
+(1, CURDATE(), '07:15:00', NULL, 'Presente', 0, 'Entrada registrada', 1),
+(2, CURDATE(), '07:25:00', NULL, 'Presente', 0, 'Entrada registrada', 1),
+(3, CURDATE(), '08:12:00', NULL, 'Retardo', 0, 'Retardo justificado', 1),
+(6, CURDATE(), NULL, NULL, 'Falta Justificada', 0, 'Reposo médico vigente', 1);
 
 INSERT INTO `auditoria_logs` (`usuario_id`, `accion`, `tabla_afectada`, `registro_id`, `detalle`) VALUES
 (1, 'CREAR', 'personal', 1, 'Carga inicial de datos de prueba del plantel');
@@ -618,24 +671,15 @@ DELIMITER $$
 CREATE PROCEDURE `sp_cierre_diario_asistencias`(IN p_fecha DATE)
 BEGIN
     DECLARE v_hora_cierre TIME DEFAULT '18:00:00';
-    DECLARE v_dias VARCHAR(60) DEFAULT '1,2,3,4,5';
     DECLARE v_dia_iso INT DEFAULT (WEEKDAY(p_fecha) + 1);
     DECLARE v_aplica TINYINT(1) DEFAULT 0;
 
     SELECT CAST(COALESCE((SELECT `valor` FROM `configuracion_sistema` WHERE `clave` = 'hora_fin_jornada' LIMIT 1), '18:00:00') AS TIME)
       INTO v_hora_cierre;
-    SELECT COALESCE((SELECT `valor` FROM `configuracion_sistema` WHERE `clave` = 'dias_cierre_jornada' LIMIT 1), '1,2,3,4,5')
-      INTO v_dias;
 
-    IF v_dias = 'todos' OR v_dias = '1,2,3,4,5,6,7' THEN
-        SET v_aplica = 1;
-    ELSEIF v_dias = 'lun_sab' AND v_dia_iso <= 6 THEN
-        SET v_aplica = 1;
-    ELSEIF v_dias = 'lun_vie' AND v_dia_iso <= 5 THEN
-        SET v_aplica = 1;
-    ELSEIF FIND_IN_SET(CAST(v_dia_iso AS CHAR), v_dias) > 0 THEN
-        SET v_aplica = 1;
-    END IF;
+    SELECT COUNT(*) > 0 INTO v_aplica
+    FROM `config_dias_cierre`
+    WHERE `dia_iso` = v_dia_iso AND `activo` = 1;
 
     IF v_aplica = 1 THEN
         UPDATE `asistencias`

@@ -51,14 +51,18 @@ if (!$doc) {
     die('Documento no encontrado en el sistema.');
 }
 
-// 4. CONTROL DE ACCESO RBAC GRANULAR (ARCO EXCLUSIVO)
+// 4. CONTROL DE ACCESO RBAC GRANULAR POR ARCO EXCLUSIVO Y TIPO DE PERSONAL
 $autorizado = false;
 
 if ($esSuperAdmin) {
     $autorizado = true;
-} elseif (tienePermisoVista($pdo, $uid, '/Pages/documentos.php', 'LEER')) {
-    $autorizado = true;
 } else {
+    $tiposPermitidos = obtenerTiposPersonalPermitidos($pdo, $uid, 'LEER');
+    $tieneDocsLeer   = tienePermisoVista($pdo, $uid, '/Pages/documentos.php', 'LEER');
+    $verOrganigrama  = tienePermisoVista($pdo, $uid, '/Pages/organigrama.php', 'LEER');
+    $verCronograma   = tienePermisoVista($pdo, $uid, '/Pages/cronograma.php', 'LEER');
+    $verAsistencias  = tienePermisoVista($pdo, $uid, '/Pages/asistencias.php', 'LEER');
+
     $stEnlaces = $pdo->prepare("
         SELECT de.personal_id,
                de.asistencia_id,
@@ -77,25 +81,33 @@ if ($esSuperAdmin) {
     $stEnlaces->execute([$doc['id']]);
     $enlaces = $stEnlaces->fetchAll(PDO::FETCH_ASSOC);
 
-    if (!empty($enlaces)) {
+    if (empty($enlaces)) {
+        $autorizado = $tieneDocsLeer;
+    } else {
         foreach ($enlaces as $enl) {
-            if ($enl['personal_id'] !== null) {
-                $tPers = (int)($enl['cat_tipo_personal_id'] ?: 1);
-                if (tienePermisoVista($pdo, $uid, '/Pages/personal.php?tipo=' . $tPers, 'LEER')) {
+            if ((int)$enl['es_institucional'] === 1) {
+                if ($tieneDocsLeer) {
                     $autorizado = true;
                     break;
                 }
-                if ($enl['tipo_doc_clave'] === 'FOT' && tienePermisoVista($pdo, $uid, '/Pages/organigrama.php', 'LEER')) {
+            } elseif ($enl['personal_id'] !== null) {
+                $tPers = (int)($enl['cat_tipo_personal_id'] ?? 0);
+                $catAutorizada = ($tPers > 0) ? in_array($tPers, $tiposPermitidos, true) : !empty($tiposPermitidos);
+                if ($catAutorizada) {
+                    $autorizado = true;
+                    break;
+                }
+                if ($enl['tipo_doc_clave'] === 'FOT' && $verOrganigrama && $catAutorizada) {
                     $autorizado = true;
                     break;
                 }
             } elseif ($enl['cronograma_evento_id'] !== null) {
-                if (tienePermisoVista($pdo, $uid, '/Pages/cronograma.php', 'LEER')) {
+                if ($verCronograma) {
                     $autorizado = true;
                     break;
                 }
             } elseif ($enl['asistencia_id'] !== null) {
-                if (tienePermisoVista($pdo, $uid, '/Pages/asistencias.php', 'LEER')) {
+                if ($verAsistencias) {
                     $autorizado = true;
                     break;
                 }

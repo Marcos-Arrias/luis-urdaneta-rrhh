@@ -2,7 +2,10 @@
 require_once '../PHP/connection.php';
 
 exigirAccesoVista($pdo, '/Pages/organigrama.php', 'LEER');
-$uid = $_SESSION['admin_id'] ?? 0;
+$uid = (int)($_SESSION['admin_id'] ?? 0);
+$usrGuardar = ($uid > 0) ? $uid : null;
+$esSuperAdmin = ((int)($_SESSION['rol_id'] ?? 0) === 1 || strcasecmp($_SESSION['rol_nombre'] ?? '', 'SuperAdmin') === 0);
+$tiposPermitidos = obtenerTiposPersonalPermitidos($pdo, $uid, 'LEER');
 
 $puedeCrear    = tienePermisoVista($pdo, $uid, '/Pages/organigrama.php', 'CREAR');
 $puedeEditar   = tienePermisoVista($pdo, $uid, '/Pages/organigrama.php', 'EDITAR');
@@ -23,36 +26,74 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nodos'])) {
         exit;
     }
 
+    if (!$esSuperAdmin && empty($tiposPermitidos)) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Acceso denegado (HTTP 403): No tienes autorización sobre ninguna categoría de personal.']);
+        exit;
+    }
+
     try {
         $nodos = json_decode($_POST['nodos'], true);
         if (json_last_error() !== JSON_ERROR_NONE || !is_array($nodos)) {
             throw new Exception("Formato de nodos inválido.");
         }
 
-        $personalExistente = array_flip($pdo->query("SELECT id FROM personal")->fetchAll(PDO::FETCH_COLUMN, 0));
-        $actuales = [];
-        foreach ($pdo->query("SELECT personal_id, personal_jefe_id FROM organigrama_jerarquia")->fetchAll(PDO::FETCH_ASSOC) as $rowA) {
-            $actuales[(int)$rowA['personal_id']] = $rowA['personal_jefe_id'] !== null ? (int)$rowA['personal_jefe_id'] : null;
+        // Mapa de personal existente y su categoría vigente
+        $personalTipos = [];
+        $stPT = $pdo->query("
+            SELECT p.id, MAX(c.cat_tipo_personal_id) AS tipo_id
+            FROM personal p
+            LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
+            LEFT JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+            GROUP BY p.id
+        ");
+        foreach ($stPT->fetchAll(PDO::FETCH_ASSOC) as $rowPT) {
+            $personalTipos[(int)$rowPT['id']] = (int)($rowPT['tipo_id'] ?? 0);
         }
 
-        $nuevos = [];
-        foreach ($nodos as $n) {
-            if (!is_array($n)) continue;
-            $emp_id = intval($n['id'] ?? 0);
-            $jefe_id = (!empty($n['pid'])) ? intval($n['pid']) : null;
-            if ($emp_id > 0 && isset($personalExistente[$emp_id])) {
-                if ($jefe_id !== null && (!isset($personalExistente[$jefe_id]) || $jefe_id === $emp_id)) {
-                    $jefe_id = null;
-                }
-                $nuevos[$emp_id] = $jefe_id;
+        $esVisibleParaRol = function($empId) use ($esSuperAdmin, $personalTipos, $tiposPermitidos) {
+            if (!isset($personalTipos[$empId])) return false;
+            if ($esSuperAdmin) return true;
+            $t = $personalTipos[$empId];
+            return ($t > 0) ? in_array($t, $tiposPermitidos, true) : !empty($tiposPermitidos);
+        };
+
+        $actualesTodos = [];
+        $actualesVisibles = [];
+        $preservadosOcultos = [];
+        foreach ($pdo->query("SELECT personal_id, personal_jefe_id FROM organigrama_jerarquia")->fetchAll(PDO::FETCH_ASSOC) as $rowA) {
+            $pId = (int)$rowA['personal_id'];
+            $jId = $rowA['personal_jefe_id'] !== null ? (int)$rowA['personal_jefe_id'] : null;
+            $actualesTodos[$pId] = $jId;
+            if ($esVisibleParaRol($pId)) {
+                $actualesVisibles[$pId] = $jId;
+            } else {
+                $preservadosOcultos[$pId] = $jId;
             }
         }
 
-        $agregados   = array_diff_key($nuevos, $actuales);
-        $eliminados  = array_diff_key($actuales, $nuevos);
+        $nuevosVisibles = [];
+        foreach ($nodos as $n) {
+            if (!is_array($n)) continue;
+            $emp_id = intval($n['id'] ?? 0);
+            if ($emp_id <= 0 || !$esVisibleParaRol($emp_id)) continue;
+
+            $jefe_id = (!empty($n['pid'])) ? intval($n['pid']) : null;
+            if ($jefe_id !== null && (!$esVisibleParaRol($jefe_id) || $jefe_id === $emp_id)) {
+                $jefe_id = null;
+            }
+            // Si el trabajador reportaba en BD a un jefe de otra categoría oculta para este rol, conservar ese enlace
+            if ($jefe_id === null && isset($actualesTodos[$emp_id]) && $actualesTodos[$emp_id] !== null && !$esVisibleParaRol($actualesTodos[$emp_id])) {
+                $jefe_id = $actualesTodos[$emp_id];
+            }
+            $nuevosVisibles[$emp_id] = $jefe_id;
+        }
+
+        $agregados   = array_diff_key($nuevosVisibles, $actualesVisibles);
+        $eliminados  = array_diff_key($actualesVisibles, $nuevosVisibles);
         $modificados = [];
-        foreach ($nuevos as $empId => $jefeNuevo) {
-            if (array_key_exists($empId, $actuales) && $actuales[$empId] !== $jefeNuevo) {
+        foreach ($nuevosVisibles as $empId => $jefeNuevo) {
+            if (array_key_exists($empId, $actualesVisibles) && $actualesVisibles[$empId] !== $jefeNuevo) {
                 $modificados[$empId] = $jefeNuevo;
             }
         }
@@ -73,19 +114,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nodos'])) {
             exit;
         }
 
-        $pdo->beginTransaction();
-        $pdo->exec("DELETE FROM organigrama_jerarquia");
-
-        $guardados = 0;
-        if (count($nuevos) > 0) {
-            $stmt = $pdo->prepare("INSERT INTO organigrama_jerarquia (personal_id, personal_jefe_id) VALUES (?, ?)");
-            foreach ($nuevos as $emp_id => $jefe_id) {
-                $stmt->execute([$emp_id, $jefe_id]);
-                $guardados++;
+        // Validación anti-ciclos en servidor antes de persistir
+        $arbolCompleto = $preservadosOcultos + $nuevosVisibles;
+        foreach ($arbolCompleto as $startId => $parentId) {
+            $visitados = [$startId => true];
+            $cursor = $parentId;
+            while ($cursor !== null) {
+                if (isset($visitados[$cursor])) {
+                    throw new Exception("Jerarquía inválida: se detectó un ciclo en el organigrama.");
+                }
+                $visitados[$cursor] = true;
+                $cursor = $arbolCompleto[$cursor] ?? null;
             }
         }
 
-        registrarHistorial($pdo, 'Organigrama', 'ACTUALIZAR', "Jerarquía guardada ($guardados trabajadores).");
+        $pdo->beginTransaction();
+
+        if (!empty($eliminados)) {
+            $idsDel = array_keys($eliminados);
+            $phDel  = implode(',', array_fill(0, count($idsDel), '?'));
+            $pdo->prepare("DELETE FROM organigrama_jerarquia WHERE personal_id IN ($phDel)")->execute($idsDel);
+        }
+
+        $stmtUpsert = $pdo->prepare("
+            INSERT INTO organigrama_jerarquia (personal_id, personal_jefe_id, usuario_id)
+            VALUES (?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                personal_jefe_id = VALUES(personal_jefe_id),
+                usuario_id = VALUES(usuario_id)
+        ");
+
+        foreach ($agregados as $empId => $jefeId) {
+            $stmtUpsert->execute([$empId, $jefeId, $usrGuardar]);
+        }
+        foreach ($modificados as $empId => $jefeId) {
+            $stmtUpsert->execute([$empId, $jefeId, $usrGuardar]);
+        }
+
+        $guardados = count($nuevosVisibles);
+        registrarHistorial($pdo, 'Organigrama', 'ACTUALIZAR', "Jerarquía guardada ($guardados trabajadores visibles).");
         $pdo->commit();
         echo json_encode(['success' => true, 'total' => $guardados]);
     } catch (Exception $e) {
@@ -95,22 +162,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nodos'])) {
     exit;
 }
 
-$queryArbol = $pdo->query("
-    SELECT o.personal_id as id, o.personal_jefe_id as pid, 
-           p.cedula, p.nombres, p.apellidos, c.nombre as cargo, c.cat_tipo_personal_id,
-           pda.turno, p.fecha_ingreso, p.estado_laboral,
-           pda.estado_civil, pda.nivel_academico, pda.tipo_sangre, cb.nombre as banco_nomina,
-           (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Email' LIMIT 1) as correo_electronico,
-           (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto IN ('Dirección Habitación','Dirección') LIMIT 1) as direccion_habitacion,
-           (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Teléfono Personal' LIMIT 1) as telefono,
-           (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id WHERE de.personal_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto_id
-    FROM organigrama_jerarquia o
-    JOIN personal p ON o.personal_id = p.id
-    LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-    LEFT JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
-    LEFT JOIN personal_datos_adicionales pda ON p.id = pda.personal_id
-    LEFT JOIN cat_bancos cb ON pda.cat_banco_id = cb.id
-")->fetchAll(PDO::FETCH_ASSOC);
+// CONSULTAS CON FILTRO RBAC POR CATEGORÍA DE PERSONAL
+$queryArbol = [];
+if ($esSuperAdmin || !empty($tiposPermitidos)) {
+    $whereArbol = "";
+    $paramsArbol = [];
+    if (!$esSuperAdmin) {
+        $phTipos = implode(',', array_fill(0, count($tiposPermitidos), '?'));
+        $whereArbol = "WHERE c.cat_tipo_personal_id IN ($phTipos)";
+        $paramsArbol = $tiposPermitidos;
+    }
+
+    $stArbol = $pdo->prepare("
+        SELECT o.personal_id as id, o.personal_jefe_id as pid, 
+               p.cedula, p.nombres, p.apellidos, c.nombre as cargo, c.cat_tipo_personal_id,
+               pda.turno, p.fecha_ingreso, p.estado_laboral,
+               pda.estado_civil, pda.nivel_academico, pda.tipo_sangre, cb.nombre as banco_nomina,
+               (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Email' LIMIT 1) as correo_electronico,
+               (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto IN ('Dirección Habitación','Dirección') LIMIT 1) as direccion_habitacion,
+               (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Teléfono Personal' LIMIT 1) as telefono,
+               (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id WHERE de.personal_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto_id
+        FROM organigrama_jerarquia o
+        JOIN personal p ON o.personal_id = p.id
+        LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
+        LEFT JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+        LEFT JOIN personal_datos_adicionales pda ON p.id = pda.personal_id
+        LEFT JOIN cat_bancos cb ON pda.cat_banco_id = cb.id
+        $whereArbol
+    ");
+    $stArbol->execute($paramsArbol);
+    $queryArbol = $stArbol->fetchAll(PDO::FETCH_ASSOC);
+}
 
 $permEditPorTipo = [
     1 => tienePermisoVista($pdo, $uid, '/Pages/personal.php?tipo=1', 'EDITAR'),
@@ -152,18 +234,31 @@ foreach ($queryArbol as $row) {
 }
 $jerarquia_actual = json_encode($data_tree, JSON_UNESCAPED_UNICODE);
 
-$empleados = $puedeCrear ? $pdo->query("
-    SELECT p.id, p.nombres, p.apellidos, c.nombre as cargo, c.cat_tipo_personal_id as tipo_personal_id,
-           p.cedula, p.fecha_ingreso, p.estado_laboral,
-           (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Teléfono Personal' LIMIT 1) as telefono,
-           (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Email' LIMIT 1) as correo_electronico,
-           (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id WHERE de.personal_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto_id
-    FROM personal p 
-    JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-    JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id 
-    WHERE p.estado_laboral = 'Activo'
-    ORDER BY p.apellidos ASC
-")->fetchAll(PDO::FETCH_ASSOC) : [];
+$empleados = [];
+if ($puedeCrear && ($esSuperAdmin || !empty($tiposPermitidos))) {
+    $whereEmp = "WHERE p.estado_laboral = 'Activo'";
+    $paramsEmp = [];
+    if (!$esSuperAdmin) {
+        $phTipos = implode(',', array_fill(0, count($tiposPermitidos), '?'));
+        $whereEmp .= " AND c.cat_tipo_personal_id IN ($phTipos)";
+        $paramsEmp = $tiposPermitidos;
+    }
+
+    $stEmp = $pdo->prepare("
+        SELECT p.id, p.nombres, p.apellidos, c.nombre as cargo, c.cat_tipo_personal_id as tipo_personal_id,
+               p.cedula, p.fecha_ingreso, p.estado_laboral,
+               (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Teléfono Personal' LIMIT 1) as telefono,
+               (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Email' LIMIT 1) as correo_electronico,
+               (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id WHERE de.personal_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto_id
+        FROM personal p 
+        JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
+        JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id 
+        $whereEmp
+        ORDER BY p.apellidos ASC
+    ");
+    $stEmp->execute($paramsEmp);
+    $empleados = $stEmp->fetchAll(PDO::FETCH_ASSOC);
+}
 $personal_json = json_encode($empleados, JSON_UNESCAPED_UNICODE);
 
 include '../Includes/header.php'; 
@@ -207,7 +302,6 @@ include '../Includes/sidebar.php';
         min-width: 100%;
     }
 
-    /* Tarjetas personalizadas estilo corporativo */
     .orgchart .node {
         width: 215px !important;
         min-height: auto;
@@ -291,7 +385,6 @@ include '../Includes/sidebar.php';
         opacity: 0.8;
     }
 
-    /* Corrección automática para orientación horizontal (l2r) si la hoja CSS de OrgChart rota el lienzo */
     .orgchart.l2r-rotated-fix .node {
         width: 144px !important;
         height: 215px !important;
@@ -307,7 +400,6 @@ include '../Includes/sidebar.php';
         transform: translate(-50%, -50%) rotate(-90deg) rotateY(180deg);
     }
 
-    /* Líneas conectoras compatibles con dabeng/OrgChart v6-v8 */
     .orgchart ul li::before,
     .orgchart ul li::after,
     .orgchart ul ul::before,
@@ -327,7 +419,6 @@ include '../Includes/sidebar.php';
         border-color: #495057 !important;
     }
 
-    /* Controles de expandir/colapsar y limpieza en exportación */
     .orgchart .node .edge,
     .orgchart .node .toggleBtn {
         z-index: 5;
@@ -339,7 +430,6 @@ include '../Includes/sidebar.php';
         display: none !important;
     }
 
-    /* Filtros visuales: Ocultar fotos y Blanco/Negro */
     #tree.hide-avatars .dabeng-avatar { display: none !important; }
     #tree.mono-mode,
     #tree.exporting-clean { background-color: #ffffff !important; }
@@ -359,7 +449,6 @@ include '../Includes/sidebar.php';
         background-color: transparent !important;
     }
 
-    /* Barra flotante de búsqueda y zoom dentro del lienzo */
     .org-overlay-search {
         position: absolute;
         top: 14px;
@@ -400,7 +489,7 @@ include '../Includes/sidebar.php';
             <i class="bi bi-sliders me-1"></i> <?= $puedeExportar ? 'Vista y Exportar' : 'Vista' ?>
         </button>
 
-        <?php if ($puedeCrear): ?>
+        <?php if ($puedeCrear && ($esSuperAdmin || !empty($tiposPermitidos))): ?>
         <button class="btn btn-success shadow-sm rounded-pill px-4 fw-bold" onclick="abrirModalAgregar()"><i class="bi bi-person-plus-fill me-1"></i> Añadir Personal</button>
         <?php endif; ?>
 

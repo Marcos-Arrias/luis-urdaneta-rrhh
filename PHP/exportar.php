@@ -38,6 +38,7 @@ if ($tipo_filtro !== 'todos') {
 }
 
 $phTipos = implode(',', array_fill(0, count($tiposAFiltrar), '?'));
+$exprCuenta = expresionCuentaBancariaSQL('pda', 'cb');
 
 $sql = "
     SELECT p.cedula, p.nombres, p.apellidos, p.fecha_ingreso, p.estado_laboral, 
@@ -46,7 +47,7 @@ $sql = "
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Email' LIMIT 1) as correo_electronico,
            ccn.denominacion as cargo_nominal, ccn.codigo as codigo_cargo,
            pda.fecha_ingreso_mppe, pda.turno, pda.horas_laborales,
-           cb.nombre as banco_nomina, pda.cuenta_bancaria
+           cb.nombre as banco_nomina, $exprCuenta as cuenta_bancaria
     FROM personal p 
     JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
     JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id 
@@ -251,14 +252,17 @@ elseif ($formato === 'json') {
                (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Teléfono Personal' LIMIT 1) as telefono,
                (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Email' LIMIT 1) as correo_electronico,
                (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto IN ('Dirección Habitación','Dirección') LIMIT 1) as direccion_habitacion,
-               cb.nombre as banco_nomina, cd.nombre as dependencia, cd.codigo as codigo_dependencia,
+               cb.nombre as banco_nomina, $exprCuenta as cuenta_bancaria,
+               cd.nombre as dependencia, cd.codigo as codigo_dependencia,
                ccn.denominacion as cargo_nominal, ccn.codigo as codigo_cargo,
                cm.nombre as municipio, cp.nombre as parroquia,
                (SELECT GROUP_CONCAT(cp_pat.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_pat ON psp.cat_patologia_id = cp_pat.id WHERE psp.personal_id = p.id AND cp_pat.tipo = 'Enfermedad Crónica') as patologias,
                (SELECT GROUP_CONCAT(cp_ale.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_ale ON psp.cat_patologia_id = cp_ale.id WHERE psp.personal_id = p.id AND cp_ale.tipo = 'Alergia') as alergias_medicas,
                (SELECT GROUP_CONCAT(cp_con.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_con ON psp.cat_patologia_id = cp_con.id WHERE psp.personal_id = p.id AND cp_con.tipo = 'Condición Especial') as condiciones_especiales,
-               (SELECT GROUP_CONCAT(DISTINCT NULLIF(psp.medicamento_permanente, '') SEPARATOR ', ') FROM personal_salud_patologias psp WHERE psp.personal_id = p.id) as medicamentos_permanentes,
-               pda.*
+               (SELECT GROUP_CONCAT(cm_med.nombre SEPARATOR ', ') FROM personal_medicamentos pm JOIN cat_medicamentos cm_med ON pm.cat_medicamento_id = cm_med.id WHERE pm.personal_id = p.id) as medicamentos_permanentes,
+               pda.estado_civil, pda.cantidad_hijos, pda.nivel_academico, pda.tipo_sangre,
+               pda.talla_camisa, pda.talla_pantalon, pda.talla_calzado, pda.etnia,
+               pda.fecha_ingreso_mppe, pda.turno, pda.horas_laborales, pda.centro_votacion
         FROM personal p
         JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
         JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id

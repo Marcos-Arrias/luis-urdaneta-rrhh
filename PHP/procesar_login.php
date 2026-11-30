@@ -24,14 +24,14 @@ if ($credencial === '' || $password === '') {
 }
 
 $stmt = $pdo->prepare("
-    SELECT u.id, u.nombre, u.password_hash, u.activo, ur.rol_id, r.nombre_rol
+    SELECT u.id, u.nombre, u.email, u.password_hash, u.activo, ur.rol_id, r.nombre_rol
     FROM usuario u
     LEFT JOIN r_usuario_rol ur ON u.id = ur.usuario_id
     LEFT JOIN rol r ON ur.rol_id = r.id
-    WHERE u.nombre = ?
+    WHERE (u.nombre = ? OR u.email = ?)
     LIMIT 1
 ");
-$stmt->execute([$credencial]);
+$stmt->execute([$credencial, $credencial]);
 $user = $stmt->fetch();
 
 if ($user && password_verify($password, $user['password_hash']) && (int)$user['activo'] === 1) {
@@ -39,11 +39,12 @@ if ($user && password_verify($password, $user['password_hash']) && (int)$user['a
         session_regenerate_id(true);
 
         $_SESSION = [];
-        $_SESSION['admin_id']   = (int)$user['id'];
-        $_SESSION['admin_user'] = $user['nombre'];
-        $_SESSION['rol_id']     = (int)($user['rol_id'] ?? 1);
-        $_SESSION['rol_nombre'] = $user['nombre_rol'] ?? 'Sin Rol';
-        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+        $_SESSION['admin_id']    = (int)$user['id'];
+        $_SESSION['admin_user']  = $user['nombre'];
+        $_SESSION['admin_email'] = $user['email'];
+        $_SESSION['rol_id']      = (int)($user['rol_id'] ?? 1);
+        $_SESSION['rol_nombre']  = $user['nombre_rol'] ?? 'Sin Rol';
+        $_SESSION['csrf_token']  = bin2hex(random_bytes(32));
 
         $token  = bin2hex(random_bytes(32));
         $ip     = $_SERVER['REMOTE_ADDR'] ?? '';

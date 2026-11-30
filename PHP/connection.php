@@ -33,11 +33,12 @@ try {
     $tablasRequeridas = [
         'cat_municipios', 'cat_parroquias', 'cat_dependencias', 'cat_cargos_nominales',
         'cat_bancos', 'cat_tipos_personal', 'cat_cargos_areas', 'cat_patologias',
-        'cat_tipos_documentos', 'cat_roles_participacion', 'personal', 'personal_cargos',
-        'personal_contactos', 'personal_datos_adicionales', 'personal_salud_patologias',
+        'cat_medicamentos', 'cat_tipos_documentos', 'cat_roles_participacion',
+        'personal', 'personal_cargos', 'personal_contactos', 'personal_datos_adicionales',
+        'personal_salud_patologias', 'personal_medicamentos',
         'documentos', 'documentos_enlaces', 'asistencias', 'horarios_laborales',
         'cronograma_eventos', 'cronograma_participantes', 'organigrama_jerarquia',
-        'sesiones_usuarios', 'configuracion_sistema',
+        'sesiones_usuarios', 'configuracion_sistema', 'config_dias_cierre',
         'usuario', 'rol', 'modulo', 'vistas', 'permisos',
         'r_usuario_rol', 'r_modulo_rol', 'vistas_permiso', 'auditoria_logs'
     ];
@@ -56,7 +57,17 @@ try {
     $faltanPartes = isset($tablasExistentes['usuarios_sistema'])
         || isset($tablasExistentes['rebac_tuplas_grafo'])
         || (isset($tablasExistentes['usuario']) && !isset($colsExistentes['usuario.email']))
-        || (($colTipos['cronograma_participantes.rol_participacion'] ?? '') === 'enum')
+        || !isset($colsExistentes['vistas.modulo_id'])
+        || !isset($colsExistentes['personal_datos_adicionales.cuenta_sufijo'])
+        || isset($colsExistentes['personal_datos_adicionales.cuenta_bancaria'])
+        || isset($colsExistentes['personal_salud_patologias.medicamento_permanente'])
+        || !isset($colsExistentes['cronograma_participantes.cat_rol_participacion_id'])
+        || isset($colsExistentes['cronograma_participantes.rol_participacion'])
+        || !isset($colsExistentes['personal.usuario_id'])
+        || !isset($colsExistentes['documentos.usuario_id'])
+        || !isset($colsExistentes['asistencias.usuario_id'])
+        || !isset($colsExistentes['horarios_laborales.usuario_id'])
+        || !isset($colsExistentes['organigrama_jerarquia.usuario_id'])
         || isset($colsExistentes['cat_parroquias.municipio_id'])
         || isset($colsExistentes['cat_cargos_areas.tipo_personal_id'])
         || isset($colsExistentes['personal_cargos.cargo_area_id'])
@@ -116,8 +127,46 @@ try {
 
         $pdo->exec("INSERT IGNORE INTO `configuracion_sistema` (`clave`, `valor`, `descripcion`) VALUES
             ('hora_inicio_jornada', '07:00:00', 'Hora oficial de inicio de la jornada laboral'),
-            ('hora_fin_jornada', '18:00:00', 'Hora oficial de cierre automático de la jornada laboral'),
-            ('dias_cierre_jornada', '1,2,3,4,5', 'Días aplicables para el cierre automático (1=Lun .. 7=Dom)')");
+            ('hora_fin_jornada', '18:00:00', 'Hora oficial de cierre automático de la jornada laboral')");
+
+        // Tabla atómica 1FN para los 7 días de cierre
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `config_dias_cierre` (
+            `id` INT AUTO_INCREMENT PRIMARY KEY,
+            `dia_iso` TINYINT NOT NULL UNIQUE,
+            `nombre_dia` VARCHAR(15) NOT NULL,
+            `abreviatura` VARCHAR(5) NOT NULL,
+            `activo` TINYINT(1) NOT NULL DEFAULT 1
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+
+        $pdo->exec("INSERT IGNORE INTO `config_dias_cierre` (`id`, `dia_iso`, `nombre_dia`, `abreviatura`, `activo`) VALUES
+            (1, 1, 'Lunes',     'LUN', 1),
+            (2, 2, 'Martes',    'MAR', 1),
+            (3, 3, 'Miércoles', 'MIÉ', 1),
+            (4, 4, 'Jueves',    'JUE', 1),
+            (5, 5, 'Viernes',   'VIE', 1),
+            (6, 6, 'Sábado',    'SÁB', 0),
+            (7, 7, 'Domingo',   'DOM', 0)");
+
+        // Migrar antiguo campo no atómico dias_cierre_jornada -> config_dias_cierre
+        $oldDiasStr = $pdo->query("SELECT valor FROM `configuracion_sistema` WHERE `clave` = 'dias_cierre_jornada' LIMIT 1")->fetchColumn();
+        if ($oldDiasStr !== false && $oldDiasStr !== null) {
+            $oldDiasStr = trim((string)$oldDiasStr);
+            if ($oldDiasStr === 'todos') {
+                $activosMig = [1, 2, 3, 4, 5, 6, 7];
+            } elseif ($oldDiasStr === 'lun_sab') {
+                $activosMig = [1, 2, 3, 4, 5, 6];
+            } elseif ($oldDiasStr === 'lun_vie') {
+                $activosMig = [1, 2, 3, 4, 5];
+            } else {
+                $activosMig = array_filter(array_map('intval', explode(',', $oldDiasStr)), fn($d) => $d >= 1 && $d <= 7);
+                if (empty($activosMig)) $activosMig = [1, 2, 3, 4, 5];
+            }
+            $stMigDia = $pdo->prepare("UPDATE `config_dias_cierre` SET `activo` = ? WHERE `dia_iso` = ?");
+            for ($dIso = 1; $dIso <= 7; $dIso++) {
+                $stMigDia->execute([in_array($dIso, $activosMig, true) ? 1 : 0, $dIso]);
+            }
+            $pdo->exec("DELETE FROM `configuracion_sistema` WHERE `clave` = 'dias_cierre_jornada'");
+        }
 
         // A. SUBSISTEMA RBAC JERÁRQUICO
         $pdo->exec("CREATE TABLE IF NOT EXISTS `usuario` (
@@ -167,9 +216,11 @@ try {
 
         $pdo->exec("CREATE TABLE IF NOT EXISTS `vistas` (
             `id` INT AUTO_INCREMENT PRIMARY KEY,
+            `modulo_id` INT NOT NULL,
             `nombre_vista` VARCHAR(80) NOT NULL,
             `ruta_acceso` VARCHAR(120) NOT NULL UNIQUE,
-            `descripcion` VARCHAR(255) DEFAULT NULL
+            `descripcion` VARCHAR(255) DEFAULT NULL,
+            CONSTRAINT `fk_vistas_modulo` FOREIGN KEY (`modulo_id`) REFERENCES `modulo`(`id`) ON DELETE RESTRICT
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
 
         $pdo->exec("CREATE TABLE IF NOT EXISTS `permisos` (
@@ -222,6 +273,25 @@ try {
             CONSTRAINT `fk_aud_usuario` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
 
+        // Garantizar módulos base antes de migrar FK vistas.modulo_id
+        $pdo->exec("INSERT IGNORE INTO `modulo` (`id`, `nombre_modulo`, `descripcion`, `icono`, `orden`) VALUES
+            (1, 'Personal', 'Directorio institucional, cargos y estructura jerárquica', 'bi-people', 1),
+            (2, 'Gestión',  'Horarios, control diario de asistencias, eventos y archivos', 'bi-kanban', 2),
+            (3, 'Sistema',  'Auditoría, ajustes visuales, respaldos y administración de accesos', 'bi-gear', 3)");
+
+        if (isset($tablasExistentes['vistas']) && !isset($colsExistentes['vistas.modulo_id'])) {
+            try {
+                $pdo->exec("ALTER TABLE `vistas` ADD COLUMN `modulo_id` INT NULL AFTER `id`");
+                $pdo->exec("UPDATE `vistas` SET `modulo_id` = CASE
+                    WHEN `ruta_acceso` IN ('/Pages/dashboard.php', '/Pages/personal.php?tipo=1', '/Pages/personal.php?tipo=2', '/Pages/personal.php?tipo=3', '/Pages/organigrama.php') THEN 1
+                    WHEN `ruta_acceso` IN ('/Pages/calendario.php', '/Pages/asistencias.php', '/Pages/cronograma.php', '/Pages/documentos.php') THEN 2
+                    ELSE 3
+                END");
+                $pdo->exec("ALTER TABLE `vistas` MODIFY COLUMN `modulo_id` INT NOT NULL");
+                $pdo->exec("ALTER TABLE `vistas` ADD CONSTRAINT `fk_vistas_modulo` FOREIGN KEY (`modulo_id`) REFERENCES `modulo`(`id`) ON DELETE RESTRICT");
+            } catch (PDOException $e) {}
+        }
+
         // B. MIGRACIÓN AUTOMÁTICA DESDE TABLAS ANTIGUAS (SI EXISTIERAN)
         if (isset($tablasExistentes['usuarios_sistema'])) {
             $oldUsers = $pdo->query("SELECT * FROM usuarios_sistema")->fetchAll();
@@ -270,22 +340,24 @@ try {
         $pdo->exec("CREATE TABLE IF NOT EXISTS `cat_tipos_personal` (`id` INT AUTO_INCREMENT PRIMARY KEY, `nombre` VARCHAR(50) NOT NULL UNIQUE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
         $pdo->exec("CREATE TABLE IF NOT EXISTS `cat_cargos_areas` (`id` INT AUTO_INCREMENT PRIMARY KEY, `cat_tipo_personal_id` INT NOT NULL, `nombre` VARCHAR(100) NOT NULL, `descripcion` VARCHAR(255) DEFAULT 'Cátedra / Función institucional.', FOREIGN KEY (`cat_tipo_personal_id`) REFERENCES `cat_tipos_personal`(`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
         $pdo->exec("CREATE TABLE IF NOT EXISTS `cat_patologias` (`id` INT AUTO_INCREMENT PRIMARY KEY, `tipo` ENUM('Alergia','Enfermedad Crónica','Condición Especial','Otra') NOT NULL, `nombre` VARCHAR(100) NOT NULL, UNIQUE KEY `uk_tn` (`tipo`, `nombre`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `cat_medicamentos` (`id` INT AUTO_INCREMENT PRIMARY KEY, `nombre` VARCHAR(150) NOT NULL UNIQUE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
         $pdo->exec("CREATE TABLE IF NOT EXISTS `cat_tipos_documentos` (`id` INT AUTO_INCREMENT PRIMARY KEY, `clave` CHAR(3) NOT NULL UNIQUE, `nombre` VARCHAR(60) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
         $pdo->exec("CREATE TABLE IF NOT EXISTS `cat_roles_participacion` (`id` INT AUTO_INCREMENT PRIMARY KEY, `nombre` VARCHAR(60) NOT NULL UNIQUE, `color_badge` VARCHAR(20) NOT NULL DEFAULT 'secondary', `es_sistema` TINYINT(1) NOT NULL DEFAULT 0) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
 
-        $pdo->exec("CREATE TABLE IF NOT EXISTS `personal` (`id` INT AUTO_INCREMENT PRIMARY KEY, `cedula` VARCHAR(20) NOT NULL UNIQUE, `nombres` VARCHAR(80) NOT NULL, `apellidos` VARCHAR(80) NOT NULL, `fecha_nacimiento` DATE DEFAULT NULL, `fecha_ingreso` DATE NOT NULL, `estado_laboral` ENUM('Activo','Permiso','Reposo','Inactivo','Jubilado') DEFAULT 'Activo', `fecha_registro` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, KEY `idx_pers_est_ape` (`estado_laboral`, `apellidos`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `personal` (`id` INT AUTO_INCREMENT PRIMARY KEY, `cedula` VARCHAR(20) NOT NULL UNIQUE, `nombres` VARCHAR(80) NOT NULL, `apellidos` VARCHAR(80) NOT NULL, `fecha_nacimiento` DATE DEFAULT NULL, `fecha_ingreso` DATE NOT NULL, `estado_laboral` ENUM('Activo','Permiso','Reposo','Inactivo','Jubilado') DEFAULT 'Activo', `usuario_id` INT NULL, `fecha_registro` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, KEY `idx_pers_est_ape` (`estado_laboral`, `apellidos`), CONSTRAINT `fk_pers_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
         $pdo->exec("CREATE TABLE IF NOT EXISTS `personal_cargos` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL, `cat_cargo_area_id` INT NOT NULL, `fecha_asignacion` DATE NOT NULL, `estado_cargo` ENUM('Vigente','Finalizado') DEFAULT 'Vigente', FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE, FOREIGN KEY (`cat_cargo_area_id`) REFERENCES `cat_cargos_areas`(`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
         $pdo->exec("CREATE TABLE IF NOT EXISTS `personal_contactos` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL, `tipo_contacto` ENUM('Teléfono Personal','Teléfono Emergencia','Email','Dirección','Dirección Habitación') NOT NULL, `valor` VARCHAR(255) NOT NULL, FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
-        $pdo->exec("CREATE TABLE IF NOT EXISTS `personal_datos_adicionales` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL UNIQUE, `estado_civil` ENUM('Soltero/a','Casado/a','Divorciado/a','Viudo/a','Concubinato') DEFAULT 'Soltero/a', `cantidad_hijos` INT DEFAULT 0, `nivel_academico` VARCHAR(100) DEFAULT NULL, `tipo_sangre` VARCHAR(5) DEFAULT NULL, `talla_camisa` VARCHAR(10) DEFAULT NULL, `talla_pantalon` VARCHAR(10) DEFAULT NULL, `talla_calzado` VARCHAR(10) DEFAULT NULL, `cat_banco_id` INT DEFAULT NULL, `cuenta_bancaria` VARCHAR(30) DEFAULT NULL, `etnia` VARCHAR(50) DEFAULT NULL, `fecha_ingreso_mppe` DATE DEFAULT NULL, `cat_dependencia_id` INT DEFAULT NULL, `turno` ENUM('Mañana','Tarde','Completo','Integral','Nocturno') DEFAULT 'Mañana', `cat_cargo_nominal_id` INT DEFAULT NULL, `horas_laborales` INT DEFAULT 0, `cat_parroquia_id` INT DEFAULT NULL, `centro_votacion` VARCHAR(150) DEFAULT NULL, FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE, FOREIGN KEY (`cat_banco_id`) REFERENCES `cat_bancos`(`id`) ON DELETE RESTRICT, FOREIGN KEY (`cat_dependencia_id`) REFERENCES `cat_dependencias`(`id`) ON DELETE RESTRICT, FOREIGN KEY (`cat_cargo_nominal_id`) REFERENCES `cat_cargos_nominales`(`id`) ON DELETE RESTRICT, FOREIGN KEY (`cat_parroquia_id`) REFERENCES `cat_parroquias`(`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
-        $pdo->exec("CREATE TABLE IF NOT EXISTS `personal_salud_patologias` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL, `cat_patologia_id` INT NOT NULL, `medicamento_permanente` VARCHAR(150) DEFAULT NULL, `observaciones` TEXT DEFAULT NULL, UNIQUE KEY `uk_pp` (`personal_id`, `cat_patologia_id`), FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE, FOREIGN KEY (`cat_patologia_id`) REFERENCES `cat_patologias`(`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `personal_datos_adicionales` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL UNIQUE, `estado_civil` ENUM('Soltero/a','Casado/a','Divorciado/a','Viudo/a','Concubinato') DEFAULT 'Soltero/a', `cantidad_hijos` INT DEFAULT 0, `nivel_academico` VARCHAR(100) DEFAULT NULL, `tipo_sangre` VARCHAR(5) DEFAULT NULL, `talla_camisa` VARCHAR(10) DEFAULT NULL, `talla_pantalon` VARCHAR(10) DEFAULT NULL, `talla_calzado` VARCHAR(10) DEFAULT NULL, `cat_banco_id` INT DEFAULT NULL, `cuenta_sufijo` VARCHAR(30) DEFAULT NULL, `etnia` VARCHAR(50) DEFAULT NULL, `fecha_ingreso_mppe` DATE DEFAULT NULL, `cat_dependencia_id` INT DEFAULT NULL, `turno` ENUM('Mañana','Tarde','Completo','Integral','Nocturno') DEFAULT 'Mañana', `cat_cargo_nominal_id` INT DEFAULT NULL, `horas_laborales` INT DEFAULT 0, `cat_parroquia_id` INT DEFAULT NULL, `centro_votacion` VARCHAR(150) DEFAULT NULL, FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE, FOREIGN KEY (`cat_banco_id`) REFERENCES `cat_bancos`(`id`) ON DELETE RESTRICT, FOREIGN KEY (`cat_dependencia_id`) REFERENCES `cat_dependencias`(`id`) ON DELETE RESTRICT, FOREIGN KEY (`cat_cargo_nominal_id`) REFERENCES `cat_cargos_nominales`(`id`) ON DELETE RESTRICT, FOREIGN KEY (`cat_parroquia_id`) REFERENCES `cat_parroquias`(`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `personal_salud_patologias` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL, `cat_patologia_id` INT NOT NULL, `observaciones` TEXT DEFAULT NULL, UNIQUE KEY `uk_pp` (`personal_id`, `cat_patologia_id`), FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE, FOREIGN KEY (`cat_patologia_id`) REFERENCES `cat_patologias`(`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `personal_medicamentos` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL, `cat_medicamento_id` INT NOT NULL, `observaciones` VARCHAR(255) DEFAULT NULL, UNIQUE KEY `uk_pm` (`personal_id`, `cat_medicamento_id`), CONSTRAINT `fk_pm_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE, CONSTRAINT `fk_pm_med` FOREIGN KEY (`cat_medicamento_id`) REFERENCES `cat_medicamentos`(`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
 
-        $pdo->exec("CREATE TABLE IF NOT EXISTS `documentos` (`id` INT AUTO_INCREMENT PRIMARY KEY, `cat_tipo_documento_id` INT NOT NULL, `codigo_archivo` VARCHAR(100) NOT NULL UNIQUE, `nombre_original` VARCHAR(200) NOT NULL, `ruta_archivo` VARCHAR(255) NOT NULL, `mime_type` VARCHAR(100) NOT NULL, `tamano_bytes` BIGINT DEFAULT 0, `hash_verificacion` VARCHAR(64) DEFAULT NULL, `fecha_subida` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (`cat_tipo_documento_id`) REFERENCES `cat_tipos_documentos`(`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
-        $pdo->exec("CREATE TABLE IF NOT EXISTS `asistencias` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL, `fecha` DATE NOT NULL, `hora_entrada` TIME DEFAULT NULL, `hora_salida` TIME DEFAULT NULL, `estado_asistencia` ENUM('Presente','Ausente','Retardo','Falta Justificada') NOT NULL, `cierre_automatico` TINYINT(1) NOT NULL DEFAULT 0, `observaciones` VARCHAR(255) DEFAULT NULL, UNIQUE KEY `asistencia_unica` (`personal_id`, `fecha`), KEY `idx_asis_fecha_est` (`fecha`, `estado_asistencia`), FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
-        $pdo->exec("CREATE TABLE IF NOT EXISTS `horarios_laborales` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL, `dia_semana` ENUM('Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo') NOT NULL, `hora_inicio` TIME NOT NULL, `hora_fin` TIME NOT NULL, `actividad` VARCHAR(150) NOT NULL, `color_fondo` VARCHAR(50) DEFAULT 'bg-primary', FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `documentos` (`id` INT AUTO_INCREMENT PRIMARY KEY, `cat_tipo_documento_id` INT NOT NULL, `codigo_archivo` VARCHAR(100) NOT NULL UNIQUE, `nombre_original` VARCHAR(200) NOT NULL, `ruta_archivo` VARCHAR(255) NOT NULL, `mime_type` VARCHAR(100) NOT NULL, `tamano_bytes` BIGINT DEFAULT 0, `hash_verificacion` VARCHAR(64) DEFAULT NULL, `usuario_id` INT NULL, `fecha_subida` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (`cat_tipo_documento_id`) REFERENCES `cat_tipos_documentos`(`id`) ON DELETE RESTRICT, CONSTRAINT `fk_doc_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `asistencias` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL, `fecha` DATE NOT NULL, `hora_entrada` TIME DEFAULT NULL, `hora_salida` TIME DEFAULT NULL, `estado_asistencia` ENUM('Presente','Ausente','Retardo','Falta Justificada') NOT NULL, `cierre_automatico` TINYINT(1) NOT NULL DEFAULT 0, `observaciones` VARCHAR(255) DEFAULT NULL, `usuario_id` INT NULL, UNIQUE KEY `asistencia_unica` (`personal_id`, `fecha`), KEY `idx_asis_fecha_est` (`fecha`, `estado_asistencia`), FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE, CONSTRAINT `fk_asis_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `horarios_laborales` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL, `dia_semana` ENUM('Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo') NOT NULL, `hora_inicio` TIME NOT NULL, `hora_fin` TIME NOT NULL, `actividad` VARCHAR(150) NOT NULL, `color_fondo` VARCHAR(50) DEFAULT 'bg-primary', `usuario_id` INT NULL, FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE, CONSTRAINT `fk_hor_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
 
         $pdo->exec("CREATE TABLE IF NOT EXISTS `cronograma_eventos` (`id` INT AUTO_INCREMENT PRIMARY KEY, `fecha` DATE NOT NULL, `hora_inicio` TIME NOT NULL, `hora_fin` TIME NOT NULL, `titulo` VARCHAR(150) NOT NULL, `descripcion` TEXT DEFAULT NULL, `usuario_id` INT NULL, KEY `idx_crono_fecha_hora` (`fecha`, `hora_inicio`), CONSTRAINT `fk_crono_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
-        $pdo->exec("CREATE TABLE IF NOT EXISTS `cronograma_participantes` (`id` INT AUTO_INCREMENT PRIMARY KEY, `cronograma_evento_id` INT NOT NULL, `personal_id` INT NOT NULL, `rol_participacion` VARCHAR(60) NOT NULL DEFAULT 'Asistente', UNIQUE KEY `uk_ep` (`cronograma_evento_id`, `personal_id`), FOREIGN KEY (`cronograma_evento_id`) REFERENCES `cronograma_eventos`(`id`) ON DELETE CASCADE, FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
-        $pdo->exec("CREATE TABLE IF NOT EXISTS `organigrama_jerarquia` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL UNIQUE, `personal_jefe_id` INT DEFAULT NULL, `fecha_asignacion` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, `estado_jerarquia` ENUM('Vigente','Reasignado') DEFAULT 'Vigente', FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE, FOREIGN KEY (`personal_jefe_id`) REFERENCES `personal`(`id`) ON DELETE SET NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `cronograma_participantes` (`id` INT AUTO_INCREMENT PRIMARY KEY, `cronograma_evento_id` INT NOT NULL, `personal_id` INT NOT NULL, `cat_rol_participacion_id` INT NOT NULL DEFAULT 3, UNIQUE KEY `uk_ep` (`cronograma_evento_id`, `personal_id`), FOREIGN KEY (`cronograma_evento_id`) REFERENCES `cronograma_eventos`(`id`) ON DELETE CASCADE, FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE, CONSTRAINT `fk_cp_rol` FOREIGN KEY (`cat_rol_participacion_id`) REFERENCES `cat_roles_participacion`(`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `organigrama_jerarquia` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL UNIQUE, `personal_jefe_id` INT DEFAULT NULL, `usuario_id` INT NULL, `fecha_asignacion` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, `estado_jerarquia` ENUM('Vigente','Reasignado') DEFAULT 'Vigente', FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE, FOREIGN KEY (`personal_jefe_id`) REFERENCES `personal`(`id`) ON DELETE SET NULL, CONSTRAINT `fk_org_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
 
         $pdo->exec("CREATE TABLE IF NOT EXISTS `documentos_enlaces` (
             `id` INT AUTO_INCREMENT PRIMARY KEY,
@@ -313,12 +385,6 @@ try {
 
         $pdo->exec("CREATE TABLE IF NOT EXISTS `sesiones_usuarios` (`id` INT AUTO_INCREMENT PRIMARY KEY, `usuario_id` INT NOT NULL, `token` VARCHAR(255) NULL, `ip_direccion` VARCHAR(45) NULL, `dispositivo_agente` TEXT NULL, `fecha_inicio` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, `fecha_expiracion` TIMESTAMP NULL, KEY `idx_ses_usr_tok` (`usuario_id`, `token`(64)), CONSTRAINT `fk_ses_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
 
-        if (($colTipos['cronograma_participantes.rol_participacion'] ?? '') === 'enum') {
-            try {
-                $pdo->exec("ALTER TABLE `cronograma_participantes` MODIFY COLUMN `rol_participacion` VARCHAR(60) NOT NULL DEFAULT 'Asistente'");
-            } catch (PDOException $e) {}
-        }
-
         // Migración automática de columnas FK antiguas a [tabla]_id
         $renombrarFK = function($tabla, $colVieja, $colNueva, $defCol, $refTabla, $onDelete = 'RESTRICT') use ($pdo, $dbname, $colsExistentes) {
             if (!isset($colsExistentes["$tabla.$colVieja"]) || isset($colsExistentes["$tabla.$colNueva"])) return;
@@ -343,6 +409,86 @@ try {
         $renombrarFK('documentos',                 'tipo_documento_id', 'cat_tipo_documento_id', 'INT NOT NULL',     'cat_tipos_documentos', 'RESTRICT');
         $renombrarFK('cronograma_participantes',   'evento_id',         'cronograma_evento_id',  'INT NOT NULL',     'cronograma_eventos',   'CASCADE');
         $renombrarFK('organigrama_jerarquia',      'jefe_id',           'personal_jefe_id',      'INT DEFAULT NULL', 'personal',             'SET NULL');
+
+        // Migración 1FN/2FN/3FN: personal_salud_patologias.medicamento_permanente -> personal_medicamentos
+        if (isset($colsExistentes['personal_salud_patologias.medicamento_permanente'])) {
+            try {
+                $rowsMed = $pdo->query("SELECT personal_id, medicamento_permanente FROM `personal_salud_patologias` WHERE medicamento_permanente IS NOT NULL AND TRIM(medicamento_permanente) <> ''")->fetchAll();
+                $stMedCat = $pdo->prepare("SELECT id FROM `cat_medicamentos` WHERE LOWER(nombre) = LOWER(?) LIMIT 1");
+                $stMedInsCat = $pdo->prepare("INSERT IGNORE INTO `cat_medicamentos` (nombre) VALUES (?)");
+                $stMedLink = $pdo->prepare("INSERT IGNORE INTO `personal_medicamentos` (personal_id, cat_medicamento_id) VALUES (?, ?)");
+                foreach ($rowsMed as $rm) {
+                    $items = array_filter(array_map('trim', preg_split('/[,;]+/', (string)$rm['medicamento_permanente'])));
+                    foreach ($items as $item) {
+                        if (in_array(mb_strtolower($item, 'UTF-8'), ['ninguno', 'ninguna', 'no', 'n/a', '-', 's/r'], true)) continue;
+                        $stMedCat->execute([$item]);
+                        $medId = $stMedCat->fetchColumn();
+                        if (!$medId) {
+                            $stMedInsCat->execute([substr($item, 0, 150)]);
+                            $stMedCat->execute([$item]);
+                            $medId = $stMedCat->fetchColumn();
+                        }
+                        if ($medId) {
+                            $stMedLink->execute([(int)$rm['personal_id'], (int)$medId]);
+                        }
+                    }
+                }
+                $pdo->exec("DELETE psp FROM `personal_salud_patologias` psp JOIN `cat_patologias` cp ON psp.cat_patologia_id = cp.id WHERE cp.tipo = 'Otra' AND cp.nombre = 'Tratamiento Médico Permanente'");
+                $pdo->exec("DELETE FROM `cat_patologias` WHERE `tipo` = 'Otra' AND `nombre` = 'Tratamiento Médico Permanente'");
+                $pdo->exec("ALTER TABLE `personal_salud_patologias` DROP COLUMN `medicamento_permanente`");
+            } catch (PDOException $e) {}
+        }
+
+        // Migración 3FN: personal_datos_adicionales.cuenta_bancaria -> cuenta_sufijo (sin repetir prefijo del banco)
+        if (isset($colsExistentes['personal_datos_adicionales.cuenta_bancaria']) && !isset($colsExistentes['personal_datos_adicionales.cuenta_sufijo'])) {
+            try {
+                $pdo->exec("ALTER TABLE `personal_datos_adicionales` CHANGE COLUMN `cuenta_bancaria` `cuenta_sufijo` VARCHAR(30) DEFAULT NULL");
+                $rowsCta = $pdo->query("SELECT pda.id, pda.cat_banco_id, pda.cuenta_sufijo, cb.codigo FROM `personal_datos_adicionales` pda LEFT JOIN `cat_bancos` cb ON pda.cat_banco_id = cb.id WHERE pda.cuenta_sufijo IS NOT NULL AND pda.cuenta_sufijo <> ''")->fetchAll();
+                $stUpdCta = $pdo->prepare("UPDATE `personal_datos_adicionales` SET `cat_banco_id` = ?, `cuenta_sufijo` = ? WHERE `id` = ?");
+                foreach ($rowsCta as $rc) {
+                    $dig = preg_replace('/[^0-9]/', '', (string)$rc['cuenta_sufijo']);
+                    $bId = !empty($rc['cat_banco_id']) ? (int)$rc['cat_banco_id'] : null;
+                    $cod = (string)($rc['codigo'] ?? '');
+                    if (strlen($dig) === 20) {
+                        $pref = substr($dig, 0, 4);
+                        if ($bId === null) {
+                            $stB = $pdo->prepare("SELECT id, codigo FROM `cat_bancos` WHERE `codigo` = ? LIMIT 1");
+                            $stB->execute([$pref]);
+                            if ($rowB = $stB->fetch()) {
+                                $bId = (int)$rowB['id'];
+                                $cod = (string)$rowB['codigo'];
+                            }
+                        }
+                        if ($bId !== null && $cod === $pref) {
+                            $stUpdCta->execute([$bId, substr($dig, 4), (int)$rc['id']]);
+                        }
+                    }
+                }
+            } catch (PDOException $e) {}
+        }
+
+        // Garantizar roles de participación base antes de migrar cronograma_participantes
+        $pdo->exec("INSERT IGNORE INTO cat_roles_participacion (id, nombre, color_badge, es_sistema) VALUES
+            (1, 'Organizador', 'primary', 1), (2, 'Ponente', 'info', 1),
+            (3, 'Asistente', 'secondary', 1), (4, 'Apoyo', 'warning', 1)");
+
+        // Migración 3FN: cronograma_participantes.rol_participacion -> cat_rol_participacion_id
+        if (isset($colsExistentes['cronograma_participantes.rol_participacion']) && !isset($colsExistentes['cronograma_participantes.cat_rol_participacion_id'])) {
+            try {
+                $rolesTxt = $pdo->query("SELECT DISTINCT TRIM(rol_participacion) FROM `cronograma_participantes` WHERE rol_participacion IS NOT NULL AND TRIM(rol_participacion) <> ''")->fetchAll(PDO::FETCH_COLUMN);
+                $stInsRolP = $pdo->prepare("INSERT IGNORE INTO `cat_roles_participacion` (nombre, color_badge, es_sistema) VALUES (?, 'secondary', 0)");
+                foreach ($rolesTxt as $rt) {
+                    $stInsRolP->execute([substr($rt, 0, 60)]);
+                }
+                $pdo->exec("ALTER TABLE `cronograma_participantes` ADD COLUMN `cat_rol_participacion_id` INT NULL AFTER `personal_id`");
+                $pdo->exec("UPDATE `cronograma_participantes` cp JOIN `cat_roles_participacion` crp ON LOWER(TRIM(cp.rol_participacion)) = LOWER(crp.nombre) SET cp.cat_rol_participacion_id = crp.id");
+                $asistRolId = (int)($pdo->query("SELECT id FROM `cat_roles_participacion` WHERE LOWER(nombre) = 'asistente' LIMIT 1")->fetchColumn() ?: 3);
+                $pdo->prepare("UPDATE `cronograma_participantes` SET `cat_rol_participacion_id` = ? WHERE `cat_rol_participacion_id` IS NULL")->execute([$asistRolId]);
+                $pdo->exec("ALTER TABLE `cronograma_participantes` MODIFY COLUMN `cat_rol_participacion_id` INT NOT NULL DEFAULT $asistRolId");
+                $pdo->exec("ALTER TABLE `cronograma_participantes` ADD CONSTRAINT `fk_cp_rol` FOREIGN KEY (`cat_rol_participacion_id`) REFERENCES `cat_roles_participacion`(`id`) ON DELETE RESTRICT");
+                $pdo->exec("ALTER TABLE `cronograma_participantes` DROP COLUMN `rol_participacion`");
+            } catch (PDOException $e) {}
+        }
 
         // Migración automática de documentos_enlaces polimórfica -> Arco Exclusivo con FKs reales
         if (isset($colsExistentes['documentos_enlaces.tabla_destino'])) {
@@ -381,6 +527,26 @@ try {
                 } catch (PDOException $e) {}
             } catch (PDOException $e) {}
         }
+
+        // Asegurar columna usuario_id (FK -> usuario) en tablas operativas de negocio
+        $agregarColUsuarioId = function($tabla, $nombreFK, $afterCol = null) use ($pdo, $dbname, $colsExistentes) {
+            if (!isset($colsExistentes["$tabla.usuario_id"])) {
+                $afterSql = $afterCol ? " AFTER `$afterCol`" : "";
+                try { $pdo->exec("ALTER TABLE `$tabla` ADD COLUMN `usuario_id` INT NULL$afterSql"); } catch (PDOException $e) {}
+            }
+            $pdo->exec("UPDATE `$tabla` SET `usuario_id` = NULL WHERE `usuario_id` IS NOT NULL AND `usuario_id` NOT IN (SELECT `id` FROM `usuario`)");
+            $chk = $pdo->prepare("SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_NAME = ? AND CONSTRAINT_TYPE = 'FOREIGN KEY'");
+            $chk->execute([$dbname, $tabla, $nombreFK]);
+            if ((int)$chk->fetchColumn() === 0) {
+                try { $pdo->exec("ALTER TABLE `$tabla` ADD CONSTRAINT `$nombreFK` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL"); } catch (PDOException $e) {}
+            }
+        };
+
+        $agregarColUsuarioId('personal',              'fk_pers_usr', 'estado_laboral');
+        $agregarColUsuarioId('documentos',            'fk_doc_usr',  'hash_verificacion');
+        $agregarColUsuarioId('asistencias',           'fk_asis_usr', 'observaciones');
+        $agregarColUsuarioId('horarios_laborales',    'fk_hor_usr',  'color_fondo');
+        $agregarColUsuarioId('organigrama_jerarquia', 'fk_org_usr',  'personal_jefe_id');
 
         // Asegurar índices de optimización
         $agregarIndice = function($tabla, $nombreIdx, $definicion) use ($pdo, $dbname) {
@@ -439,9 +605,6 @@ try {
                 (5, 'SOP', 'Soporte de Justificación / Reposo'), (6, 'MEM', 'Memorándum o Acta Institucional'),
                 (7, 'OTR', 'Otro Documento')");
         }
-        $pdo->exec("INSERT IGNORE INTO cat_roles_participacion (nombre, color_badge, es_sistema) VALUES
-            ('Organizador', 'primary', 1), ('Ponente', 'info', 1),
-            ('Asistente', 'secondary', 1), ('Apoyo', 'warning', 1)");
 
         // E. SEMILLA RBAC JERÁRQUICA COMPLETA
         $pdo->exec("INSERT IGNORE INTO `rol` (`id`, `nombre_rol`, `descripcion`) VALUES
@@ -449,26 +612,21 @@ try {
             (2, 'Gestor',     'Gestión operativa de personal, asistencias, horarios, cronograma y archivos sin eliminación'),
             (3, 'Operador',   'Operador de recepción: panel principal, registro diario de asistencias y consulta de cronograma')");
 
-        $pdo->exec("INSERT IGNORE INTO `modulo` (`id`, `nombre_modulo`, `descripcion`, `icono`, `orden`) VALUES
-            (1, 'Personal', 'Directorio institucional, cargos y estructura jerárquica', 'bi-people', 1),
-            (2, 'Gestión',  'Horarios, control diario de asistencias, eventos y archivos', 'bi-kanban', 2),
-            (3, 'Sistema',  'Auditoría, ajustes visuales, respaldos y administración de accesos', 'bi-gear', 3)");
-
-        $pdo->exec("INSERT IGNORE INTO `vistas` (`id`, `nombre_vista`, `ruta_acceso`, `descripcion`) VALUES
-            (1,  'Dashboard',               '/Pages/dashboard.php',           'bi-speedometer2'),
-            (2,  'Personal Docente',        '/Pages/personal.php?tipo=1',     'bi-book'),
-            (3,  'Personal Administrativo', '/Pages/personal.php?tipo=2',     'bi-pc-display'),
-            (4,  'Personal Obrero',         '/Pages/personal.php?tipo=3',     'bi-tools'),
-            (5,  'Organigrama',             '/Pages/organigrama.php',         'bi-diagram-3'),
-            (6,  'Calendario Laboral',      '/Pages/calendario.php',          'bi-calendar3'),
-            (7,  'Control Asistencias',     '/Pages/asistencias.php',         'bi-person-check'),
-            (8,  'Cronograma',              '/Pages/cronograma.php',          'bi-calendar-event'),
-            (9,  'Archivo Digital',         '/Pages/documentos.php',          'bi-folder2-open'),
-            (10, 'Auditoría',               '/Pages/historial.php',           'bi-clock-history'),
-            (11, 'Configuración',           '/Pages/configuracion.php',       'bi-gear'),
-            (12, 'Usuarios y Roles',        '/Pages/usuarios_roles.php',      'bi-shield-lock'),
-            (13, 'Exportar Reportes',       '/PHP/exportar.php',              'bi-cloud-arrow-down'),
-            (14, 'Importar Datos',          '/PHP/importar.php',              'bi-cloud-arrow-up')");
+        $pdo->exec("INSERT IGNORE INTO `vistas` (`id`, `modulo_id`, `nombre_vista`, `ruta_acceso`, `descripcion`) VALUES
+            (1,  1, 'Dashboard',               '/Pages/dashboard.php',           'bi-speedometer2'),
+            (2,  1, 'Personal Docente',        '/Pages/personal.php?tipo=1',     'bi-book'),
+            (3,  1, 'Personal Administrativo', '/Pages/personal.php?tipo=2',     'bi-pc-display'),
+            (4,  1, 'Personal Obrero',         '/Pages/personal.php?tipo=3',     'bi-tools'),
+            (5,  1, 'Organigrama',             '/Pages/organigrama.php',         'bi-diagram-3'),
+            (6,  2, 'Calendario Laboral',      '/Pages/calendario.php',          'bi-calendar3'),
+            (7,  2, 'Control Asistencias',     '/Pages/asistencias.php',         'bi-person-check'),
+            (8,  2, 'Cronograma',              '/Pages/cronograma.php',          'bi-calendar-event'),
+            (9,  2, 'Archivo Digital',         '/Pages/documentos.php',          'bi-folder2-open'),
+            (10, 3, 'Auditoría',               '/Pages/historial.php',           'bi-clock-history'),
+            (11, 3, 'Configuración',           '/Pages/configuracion.php',       'bi-gear'),
+            (12, 3, 'Usuarios y Roles',        '/Pages/usuarios_roles.php',      'bi-shield-lock'),
+            (13, 3, 'Exportar Reportes',       '/PHP/exportar.php',              'bi-cloud-arrow-down'),
+            (14, 3, 'Importar Datos',          '/PHP/importar.php',              'bi-cloud-arrow-up')");
 
         $pdo->exec("INSERT IGNORE INTO `permisos` (`id`, `nombre_permiso`, `descripcion`) VALUES
             (1, 'LEER',     'Visualizar módulo, listado o expediente'),
@@ -557,29 +715,20 @@ try {
             SELECT COUNT(*) AS total_documentos, COALESCE(SUM(tamano_bytes), 0) AS total_bytes
             FROM documentos");
 
-        // G. PROCEDIMIENTO ALMACENADO DINÁMICO
+        // G. PROCEDIMIENTO ALMACENADO DINÁMICO (1FN)
         $pdo->exec("DROP PROCEDURE IF EXISTS `sp_cierre_diario_asistencias`");
         $pdo->exec("CREATE PROCEDURE `sp_cierre_diario_asistencias`(IN p_fecha DATE)
         BEGIN
             DECLARE v_hora_cierre TIME DEFAULT '18:00:00';
-            DECLARE v_dias VARCHAR(60) DEFAULT '1,2,3,4,5';
             DECLARE v_dia_iso INT DEFAULT (WEEKDAY(p_fecha) + 1);
             DECLARE v_aplica TINYINT(1) DEFAULT 0;
 
             SELECT CAST(COALESCE((SELECT `valor` FROM `configuracion_sistema` WHERE `clave` = 'hora_fin_jornada' LIMIT 1), '18:00:00') AS TIME)
               INTO v_hora_cierre;
-            SELECT COALESCE((SELECT `valor` FROM `configuracion_sistema` WHERE `clave` = 'dias_cierre_jornada' LIMIT 1), '1,2,3,4,5')
-              INTO v_dias;
 
-            IF v_dias = 'todos' OR v_dias = '1,2,3,4,5,6,7' THEN
-                SET v_aplica = 1;
-            ELSEIF v_dias = 'lun_sab' AND v_dia_iso <= 6 THEN
-                SET v_aplica = 1;
-            ELSEIF v_dias = 'lun_vie' AND v_dia_iso <= 5 THEN
-                SET v_aplica = 1;
-            ELSEIF FIND_IN_SET(CAST(v_dia_iso AS CHAR), v_dias) > 0 THEN
-                SET v_aplica = 1;
-            END IF;
+            SELECT COUNT(*) > 0 INTO v_aplica
+            FROM `config_dias_cierre`
+            WHERE `dia_iso` = v_dia_iso AND `activo` = 1;
 
             IF v_aplica = 1 THEN
                 UPDATE `asistencias`
@@ -660,12 +809,28 @@ function obtenerHoraFinJornada($pdo) {
     return '18:00:00';
 }
 
+function obtenerConfigDiasCierre($pdo) {
+    try {
+        $rows = $pdo->query("SELECT id, dia_iso, nombre_dia, abreviatura, activo FROM config_dias_cierre ORDER BY dia_iso ASC")->fetchAll(PDO::FETCH_ASSOC);
+        if (!empty($rows)) return $rows;
+    } catch (PDOException $e) {}
+    return [
+        ['id' => 1, 'dia_iso' => 1, 'nombre_dia' => 'Lunes',     'abreviatura' => 'LUN', 'activo' => 1],
+        ['id' => 2, 'dia_iso' => 2, 'nombre_dia' => 'Martes',    'abreviatura' => 'MAR', 'activo' => 1],
+        ['id' => 3, 'dia_iso' => 3, 'nombre_dia' => 'Miércoles', 'abreviatura' => 'MIÉ', 'activo' => 1],
+        ['id' => 4, 'dia_iso' => 4, 'nombre_dia' => 'Jueves',    'abreviatura' => 'JUE', 'activo' => 1],
+        ['id' => 5, 'dia_iso' => 5, 'nombre_dia' => 'Viernes',   'abreviatura' => 'VIE', 'activo' => 1],
+        ['id' => 6, 'dia_iso' => 6, 'nombre_dia' => 'Sábado',    'abreviatura' => 'SÁB', 'activo' => 0],
+        ['id' => 7, 'dia_iso' => 7, 'nombre_dia' => 'Domingo',   'abreviatura' => 'DOM', 'activo' => 0]
+    ];
+}
+
 function obtenerDiasCierreJornada($pdo) {
-    $val = obtenerConfigSistema($pdo, 'dias_cierre_jornada', '1,2,3,4,5');
-    if ($val === 'lun_vie') return '1,2,3,4,5';
-    if ($val === 'lun_sab') return '1,2,3,4,5,6';
-    if ($val === 'todos')   return '1,2,3,4,5,6,7';
-    return $val;
+    $dias = [];
+    foreach (obtenerConfigDiasCierre($pdo) as $d) {
+        if ((int)$d['activo'] === 1) $dias[] = (int)$d['dia_iso'];
+    }
+    return !empty($dias) ? implode(',', $dias) : '1,2,3,4,5';
 }
 
 function validarSesionContinua($pdo) {
@@ -895,8 +1060,8 @@ function sanitizarCeldaCSV($valor) {
 // 4. HELPERS DE NORMALIZACIÓN 3FN PARA CATÁLOGOS
 // =========================================================================
 function resolverBancoId($pdo, $nombreBanco, $cuenta = '') {
-    $nombre = trim($nombreBanco ?? '');
-    $digitos = preg_replace('/[^0-9]/', '', $cuenta ?? '');
+    $nombre = trim((string)$nombreBanco);
+    $digitos = preg_replace('/[^0-9]/', '', (string)$cuenta);
     $cod = (strlen($digitos) >= 4) ? substr($digitos, 0, 4) : '';
     if ($nombre === '' && $cod === '') return null;
     if ($cod !== '') {
@@ -912,6 +1077,42 @@ function resolverBancoId($pdo, $nombreBanco, $cuenta = '') {
     $pdo->prepare("INSERT IGNORE INTO cat_bancos (codigo, nombre) VALUES (?, ?)")->execute([$codFinal, $nomFinal]);
     $st = $pdo->prepare("SELECT id FROM cat_bancos WHERE codigo = ? LIMIT 1"); $st->execute([$codFinal]);
     return (int)$st->fetchColumn() ?: null;
+}
+
+function normalizarCuentaBancaria($pdo, $nombreBanco, $cuentaRaw) {
+    $bancoId = resolverBancoId($pdo, $nombreBanco, $cuentaRaw);
+    $digitos = preg_replace('/[^0-9]/', '', (string)$cuentaRaw);
+    if ($digitos === '') {
+        $limpia = trim((string)$cuentaRaw);
+        return [
+            'cat_banco_id'  => $bancoId,
+            'cuenta_sufijo' => ($limpia !== '' ? substr($limpia, 0, 30) : null)
+        ];
+    }
+    if ($bancoId !== null && strlen($digitos) === 20) {
+        $st = $pdo->prepare("SELECT codigo FROM cat_bancos WHERE id = ? LIMIT 1");
+        $st->execute([$bancoId]);
+        $codBanco = (string)$st->fetchColumn();
+        if ($codBanco !== '' && strpos($digitos, $codBanco) === 0) {
+            return [
+                'cat_banco_id'  => $bancoId,
+                'cuenta_sufijo' => substr($digitos, 4)
+            ];
+        }
+    }
+    return [
+        'cat_banco_id'  => $bancoId,
+        'cuenta_sufijo' => substr($digitos, 0, 30)
+    ];
+}
+
+function expresionCuentaBancariaSQL($aliasPda = 'pda', $aliasBanco = 'cb') {
+    return "CASE
+        WHEN $aliasPda.cuenta_sufijo IS NULL OR $aliasPda.cuenta_sufijo = '' THEN NULL
+        WHEN $aliasBanco.codigo IS NOT NULL AND CHAR_LENGTH($aliasPda.cuenta_sufijo) = 16
+            THEN CONCAT($aliasBanco.codigo, $aliasPda.cuenta_sufijo)
+        ELSE $aliasPda.cuenta_sufijo
+    END";
 }
 
 function resolverDependenciaId($pdo, $nombreDep, $codigoDep = '') {
@@ -966,29 +1167,39 @@ function resolverParroquiaId($pdo, $municipio, $parroquia) {
 function sincronizarPatologiasPersonal($pdo, $personal_id, $patologiasStr, $alergiasStr, $condicionesStr, $medicamentosStr) {
     $pdo->prepare("DELETE FROM personal_salud_patologias WHERE personal_id = ?")->execute([$personal_id]);
     $grupos = ['Enfermedad Crónica' => $patologiasStr, 'Alergia' => $alergiasStr, 'Condición Especial' => $condicionesStr];
-    $med = trim($medicamentosStr ?? ''); $medAsignado = false;
     foreach ($grupos as $tipo => $cadena) {
         $items = array_filter(array_map('trim', preg_split('/[,;]+/', $cadena ?? '')));
         foreach ($items as $item) {
-            if (in_array(mb_strtolower($item), ['ninguna', 'ninguno', 'no', 'n/a', '-', 's/r'])) continue;
+            if (in_array(mb_strtolower($item, 'UTF-8'), ['ninguna', 'ninguno', 'no', 'n/a', '-', 's/r'], true)) continue;
             $stPat = $pdo->prepare("SELECT id FROM cat_patologias WHERE tipo = ? AND LOWER(nombre) = LOWER(?) LIMIT 1");
-            $stPat->execute([$tipo, $item]); $patId = $stPat->fetchColumn();
-            if (!$patId) { $pdo->prepare("INSERT INTO cat_patologias (tipo, nombre) VALUES (?, ?)")->execute([$tipo, $item]); $patId = $pdo->lastInsertId(); }
-            $medVal = (!$medAsignado && $med !== '' && !in_array(mb_strtolower($med), ['ninguno', 'no', 'n/a', '-'])) ? $med : null;
-            if ($medVal !== null) $medAsignado = true;
-            $pdo->prepare("INSERT IGNORE INTO personal_salud_patologias (personal_id, cat_patologia_id, medicamento_permanente) VALUES (?, ?, ?)")->execute([$personal_id, $patId, $medVal]);
+            $stPat->execute([$tipo, $item]);
+            $patId = $stPat->fetchColumn();
+            if (!$patId) {
+                $pdo->prepare("INSERT INTO cat_patologias (tipo, nombre) VALUES (?, ?)")->execute([$tipo, substr($item, 0, 100)]);
+                $patId = $pdo->lastInsertId();
+            }
+            $pdo->prepare("INSERT IGNORE INTO personal_salud_patologias (personal_id, cat_patologia_id) VALUES (?, ?)")->execute([$personal_id, $patId]);
         }
     }
-    if (!$medAsignado && $med !== '' && !in_array(mb_strtolower($med), ['ninguno', 'ninguna', 'no', 'n/a', '-'])) {
-        $stOtro = $pdo->prepare("SELECT id FROM cat_patologias WHERE tipo = 'Otra' AND nombre = 'Tratamiento Médico Permanente' LIMIT 1");
-        $stOtro->execute(); $otroId = $stOtro->fetchColumn();
-        if (!$otroId) { $pdo->prepare("INSERT INTO cat_patologias (tipo, nombre) VALUES ('Otra', 'Tratamiento Médico Permanente')")->execute(); $otroId = $pdo->lastInsertId(); }
-        $pdo->prepare("INSERT IGNORE INTO personal_salud_patologias (personal_id, cat_patologia_id, medicamento_permanente) VALUES (?, ?, ?)")->execute([$personal_id, $otroId, $med]);
+
+    // Normalización 1FN/3FN independiente para medicamentos permanentes
+    $pdo->prepare("DELETE FROM personal_medicamentos WHERE personal_id = ?")->execute([$personal_id]);
+    $medItems = array_filter(array_map('trim', preg_split('/[,;]+/', $medicamentosStr ?? '')));
+    foreach ($medItems as $medItem) {
+        if (in_array(mb_strtolower($medItem, 'UTF-8'), ['ninguno', 'ninguna', 'no', 'n/a', '-', 's/r'], true)) continue;
+        $stMed = $pdo->prepare("SELECT id FROM cat_medicamentos WHERE LOWER(nombre) = LOWER(?) LIMIT 1");
+        $stMed->execute([$medItem]);
+        $medId = $stMed->fetchColumn();
+        if (!$medId) {
+            $pdo->prepare("INSERT INTO cat_medicamentos (nombre) VALUES (?)")->execute([substr($medItem, 0, 150)]);
+            $medId = $pdo->lastInsertId();
+        }
+        $pdo->prepare("INSERT IGNORE INTO personal_medicamentos (personal_id, cat_medicamento_id) VALUES (?, ?)")->execute([$personal_id, $medId]);
     }
 }
 
 // =========================================================================
-// 5. AUDITORÍA, TELÉFONO, MINIATURAS Y MIDDLEWARE RBAC
+// 5. AUDITORÍA, TELÉFONO Y MIDDLEWARE RBAC
 // =========================================================================
 function registrarHistorial($pdo, $tabla, $accion_str, $descripcion, $registro_id = null) {
     $usuario_id = $_SESSION['admin_id'] ?? null;
@@ -1008,52 +1219,6 @@ function formatearTelefono($telefono) {
     $tel = trim($telefono);
     if (empty($tel)) return '<span class="text-muted small">No registrado</span>';
     return '<span class="text-body fw-medium"><i class="bi bi-telephone-fill text-success me-2"></i>' . htmlspecialchars($tel) . '</span>';
-}
-
-function obtenerRutaMiniatura($rutaOriginal) {
-    if (empty($rutaOriginal) || !file_exists($rutaOriginal)) return $rutaOriginal;
-    $ext = strtolower(pathinfo($rutaOriginal, PATHINFO_EXTENSION));
-    if (!in_array($ext, ['jpg', 'jpeg', 'png', 'webp', 'gif'])) return $rutaOriginal;
-    if (!extension_loaded('gd')) return $rutaOriginal;
-
-    $dirThumbs = dirname($rutaOriginal) . '/thumbs';
-    if (!file_exists($dirThumbs)) @mkdir($dirThumbs, 0755, true);
-    $base = pathinfo($rutaOriginal, PATHINFO_FILENAME);
-    $rutaThumb = $dirThumbs . '/thumb_' . $base . '.jpg';
-    if (file_exists($rutaThumb)) return $rutaThumb;
-
-    $info = @getimagesize($rutaOriginal);
-    if (!$info) return $rutaOriginal;
-    [$w, $h, $tipo] = $info;
-    if ($w <= 0 || $h <= 0) return $rutaOriginal;
-
-    $src = null;
-    if ($tipo === IMAGETYPE_JPEG) $src = @imagecreatefromjpeg($rutaOriginal);
-    elseif ($tipo === IMAGETYPE_PNG) $src = @imagecreatefrompng($rutaOriginal);
-    elseif ($tipo === IMAGETYPE_WEBP && function_exists('imagecreatefromwebp')) $src = @imagecreatefromwebp($rutaOriginal);
-    elseif ($tipo === IMAGETYPE_GIF) $src = @imagecreatefromgif($rutaOriginal);
-    if (!$src) return $rutaOriginal;
-
-    if ($tipo === IMAGETYPE_JPEG && function_exists('exif_read_data')) {
-        $exif = @exif_read_data($rutaOriginal);
-        if (!empty($exif['Orientation'])) {
-            switch ($exif['Orientation']) {
-                case 3: $src = imagerotate($src, 180, 0); break;
-                case 6: $src = imagerotate($src, -90, 0); [$w, $h] = [$h, $w]; break;
-                case 8: $src = imagerotate($src, 90, 0); [$w, $h] = [$h, $w]; break;
-            }
-        }
-    }
-
-    $maxDim = 150;
-    $ratio = min($maxDim / $w, $maxDim / $h, 1);
-    $nw = max(1, (int)round($w * $ratio)); $nh = max(1, (int)round($h * $ratio));
-    $dst = imagecreatetruecolor($nw, $nh);
-    imagefill($dst, 0, 0, imagecolorallocate($dst, 255, 255, 255));
-    imagecopyresampled($dst, $src, 0, 0, 0, 0, $nw, $nh, $w, $h);
-    @imagejpeg($dst, $rutaThumb, 72);
-    imagedestroy($src); imagedestroy($dst);
-    return file_exists($rutaThumb) ? $rutaThumb : $rutaOriginal;
 }
 
 function tienePermisoVista($pdo, $usuario_id, $ruta_acceso, $nombre_permiso = 'LEER') {
@@ -1275,9 +1440,12 @@ function verificarEstadoArchivoLocal($rutaAlmacenada, $hashGuardado = '') {
     fclose($fp);
 
     $esCifrado = ($header === "LUENC1\0");
-    $integro = $esCifrado
-        ? true
-        : (empty($hashGuardado) || (hash_file('sha256', $real) === $hashGuardado));
+    if ($esCifrado) {
+        $plano = desencriptarArchivoLocal($real);
+        $integro = ($plano !== false) && (empty($hashGuardado) || hash('sha256', $plano) === $hashGuardado);
+    } else {
+        $integro = empty($hashGuardado) || (hash_file('sha256', $real) === $hashGuardado);
+    }
 
     return ['existe' => true, 'cifrado' => $esCifrado, 'integro' => $integro];
 }

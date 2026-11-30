@@ -14,7 +14,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 exigirOrigenLocal();
 exigirCSRF();
 
-if (!tienePermisoVista($pdo, $_SESSION['admin_id'], '/PHP/importar.php', 'CREAR')) {
+$uid = (int)$_SESSION['admin_id'];
+if (!tienePermisoVista($pdo, $uid, '/PHP/importar.php', 'CREAR')) {
     http_response_code(403);
     die("Acceso denegado (HTTP 403): Tu rol no tiene permiso para importar datos ni restaurar copias.");
 }
@@ -32,6 +33,11 @@ if ($tipo === 'csv_personal' && isset($_FILES['archivo_csv']) && is_uploaded_fil
 
     $archivo = $fileCsv['tmp_name'];
     if (($gestor = fopen($archivo, "r")) !== FALSE) {
+        // Detectar separador ',' o ';' automáticamente (Excel en español suele usar ';')
+        $primeraLinea = fgets($gestor);
+        rewind($gestor);
+        $delimitador = (substr_count((string)$primeraLinea, ';') > substr_count((string)$primeraLinea, ',')) ? ';' : ',';
+
         $pdo->beginTransaction();
         $fila = 0;
         $importados = 0;
@@ -39,12 +45,12 @@ if ($tipo === 'csv_personal' && isset($_FILES['archivo_csv']) && is_uploaded_fil
             $cargosValidos = array_flip($pdo->query("SELECT id FROM cat_cargos_areas")->fetchAll(PDO::FETCH_COLUMN));
             $cargoDefault = (int)($pdo->query("SELECT id FROM cat_cargos_areas ORDER BY id ASC LIMIT 1")->fetchColumn() ?: 1);
 
-            $stmtInsert = $pdo->prepare("INSERT INTO personal (cedula, nombres, apellidos, fecha_ingreso, estado_laboral) VALUES (?, ?, ?, ?, 'Activo') ON DUPLICATE KEY UPDATE nombres=VALUES(nombres), apellidos=VALUES(apellidos)");
+            $stmtInsert = $pdo->prepare("INSERT INTO personal (cedula, nombres, apellidos, fecha_ingreso, estado_laboral, usuario_id) VALUES (?, ?, ?, ?, 'Activo', ?) ON DUPLICATE KEY UPDATE nombres=VALUES(nombres), apellidos=VALUES(apellidos), usuario_id=VALUES(usuario_id)");
             $stmtBuscarId = $pdo->prepare("SELECT id FROM personal WHERE cedula = ? LIMIT 1");
             $stmtCerrarCargos = $pdo->prepare("UPDATE personal_cargos SET estado_cargo = 'Finalizado' WHERE personal_id = ? AND estado_cargo = 'Vigente'");
             $stmtCargo = $pdo->prepare("INSERT INTO personal_cargos (personal_id, cat_cargo_area_id, fecha_asignacion, estado_cargo) VALUES (?, ?, ?, 'Vigente')");
 
-            while (($datos = fgetcsv($gestor, 2000, ",")) !== FALSE) {
+            while (($datos = fgetcsv($gestor, 2000, $delimitador)) !== FALSE) {
                 $fila++;
                 if ($fila === 1) continue;
 
@@ -58,7 +64,7 @@ if ($tipo === 'csv_personal' && isset($_FILES['archivo_csv']) && is_uploaded_fil
                 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fecha_ing)) $fecha_ing = date('Y-m-d');
 
                 if ($cedula !== '' && $nombres !== '' && $apellidos !== '') {
-                    $stmtInsert->execute([$cedula, $nombres, $apellidos, $fecha_ing]);
+                    $stmtInsert->execute([$cedula, $nombres, $apellidos, $fecha_ing, $uid]);
                     $pid = (int)$pdo->lastInsertId();
                     if ($pid <= 0) {
                         $stmtBuscarId->execute([$cedula]);
@@ -129,8 +135,8 @@ elseif ($tipo === 'documento_personal' && isset($_FILES['archivo_adjunto'])) {
 
             $pdo->beginTransaction();
             try {
-                $pdo->prepare("INSERT INTO documentos (cat_tipo_documento_id, codigo_archivo, nombre_original, ruta_archivo, mime_type, tamano_bytes, hash_verificacion) VALUES (?, ?, ?, ?, ?, ?, ?)")
-                    ->execute([$tipoDocId, $nombre_codigo, $nombreOrig, $rutaRelativaBD, $mime, $tamano, $hash]);
+                $pdo->prepare("INSERT INTO documentos (cat_tipo_documento_id, codigo_archivo, nombre_original, ruta_archivo, mime_type, tamano_bytes, hash_verificacion, usuario_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+                    ->execute([$tipoDocId, $nombre_codigo, $nombreOrig, $rutaRelativaBD, $mime, $tamano, $hash, $uid]);
                 $docId = $pdo->lastInsertId();
                 $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, personal_id, es_institucional, notas) VALUES (?, ?, 0, 'Subido desde módulo de importación')")
                     ->execute([$docId, $personal_id]);
@@ -148,7 +154,7 @@ elseif ($tipo === 'documento_personal' && isset($_FILES['archivo_adjunto'])) {
     exit;
 }
 
-// 3. RESTAURAR COPIA DE SEGURIDAD (.JSON) CON VALIDACIÓN Y FALLBACK DE CARGO
+// 3. RESTAURAR COPIA DE SEGURIDAD (.JSON) CON VALIDACIÓN 3FN
 elseif ($tipo === 'json_restore' && isset($_FILES['archivo_json']) && is_uploaded_file($_FILES['archivo_json']['tmp_name'])) {
     $fileJson = $_FILES['archivo_json'];
     $extJson = strtolower(pathinfo($fileJson['name'] ?? '', PATHINFO_EXTENSION));
@@ -176,9 +182,9 @@ elseif ($tipo === 'json_restore' && isset($_FILES['archivo_json']) && is_uploade
             $estadosCivValidos = ['Soltero/a','Casado/a','Divorciado/a','Viudo/a','Concubinato'];
             $turnosValidos     = ['Mañana','Tarde','Completo','Integral','Nocturno'];
 
-            $stmtP = $pdo->prepare("INSERT INTO personal (cedula, nombres, apellidos, fecha_nacimiento, fecha_ingreso, estado_laboral) 
-                VALUES (?, ?, ?, ?, ?, ?) 
-                ON DUPLICATE KEY UPDATE nombres=VALUES(nombres), apellidos=VALUES(apellidos), fecha_nacimiento=VALUES(fecha_nacimiento), estado_laboral=VALUES(estado_laboral)");
+            $stmtP = $pdo->prepare("INSERT INTO personal (cedula, nombres, apellidos, fecha_nacimiento, fecha_ingreso, estado_laboral, usuario_id) 
+                VALUES (?, ?, ?, ?, ?, ?, ?) 
+                ON DUPLICATE KEY UPDATE nombres=VALUES(nombres), apellidos=VALUES(apellidos), fecha_nacimiento=VALUES(fecha_nacimiento), estado_laboral=VALUES(estado_laboral), usuario_id=VALUES(usuario_id)");
             $stmtQ = $pdo->prepare("SELECT id FROM personal WHERE cedula = ?");
             $restaurados = 0;
 
@@ -196,7 +202,7 @@ elseif ($tipo === 'json_restore' && isset($_FILES['archivo_json']) && is_uploade
                 $turno  = in_array($d['turno'] ?? '', $turnosValidos, true) ? $d['turno'] : 'Mañana';
                 $fMppe  = (!empty($d['fecha_ingreso_mppe']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $d['fecha_ingreso_mppe'])) ? $d['fecha_ingreso_mppe'] : null;
 
-                $stmtP->execute([$ced, $nom, $ape, $fNac, $fIng, $estLab]);
+                $stmtP->execute([$ced, $nom, $ape, $fNac, $fIng, $estLab, $uid]);
                 $pid = (int)$pdo->lastInsertId();
                 if ($pid <= 0) {
                     $stmtQ->execute([$ced]);
@@ -222,27 +228,29 @@ elseif ($tipo === 'json_restore' && isset($_FILES['archivo_json']) && is_uploade
                 if (!empty($d['correo_electronico'])) $pdo->prepare("INSERT INTO personal_contactos (personal_id, tipo_contacto, valor) VALUES (?, 'Email', ?)")->execute([$pid, substr(trim($d['correo_electronico']), 0, 255)]);
                 if (!empty($d['direccion_habitacion'])) $pdo->prepare("INSERT INTO personal_contactos (personal_id, tipo_contacto, valor) VALUES (?, 'Dirección Habitación', ?)")->execute([$pid, substr(trim($d['direccion_habitacion']), 0, 255)]);
 
-                $banco_id         = resolverBancoId($pdo, $d['banco_nomina'] ?? '', $d['cuenta_bancaria'] ?? '');
+                $ctaNorm          = normalizarCuentaBancaria($pdo, $d['banco_nomina'] ?? '', $d['cuenta_bancaria'] ?? ($d['cuenta_sufijo'] ?? ''));
+                $banco_id         = $ctaNorm['cat_banco_id'];
+                $cuenta_sufijo    = $ctaNorm['cuenta_sufijo'];
                 $dependencia_id   = resolverDependenciaId($pdo, $d['dependencia'] ?? '', $d['codigo_dependencia'] ?? '');
                 $cargo_nominal_id = resolverCargoNominalId($pdo, $d['cargo_nominal'] ?? '', $d['codigo_cargo'] ?? '');
                 $parroquia_id     = resolverParroquiaId($pdo, $d['municipio'] ?? '', $d['parroquia'] ?? '');
 
                 $pdo->prepare("INSERT INTO personal_datos_adicionales (
                     personal_id, estado_civil, cantidad_hijos, etnia, fecha_ingreso_mppe, cat_dependencia_id,
-                    turno, nivel_academico, cat_banco_id, cuenta_bancaria, cat_cargo_nominal_id,
+                    turno, nivel_academico, cat_banco_id, cuenta_sufijo, cat_cargo_nominal_id,
                     horas_laborales, cat_parroquia_id, centro_votacion, tipo_sangre, talla_camisa, talla_pantalon, talla_calzado
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                     estado_civil=VALUES(estado_civil), cantidad_hijos=VALUES(cantidad_hijos), etnia=VALUES(etnia),
                     fecha_ingreso_mppe=VALUES(fecha_ingreso_mppe), cat_dependencia_id=VALUES(cat_dependencia_id), turno=VALUES(turno),
-                    nivel_academico=VALUES(nivel_academico), cat_banco_id=VALUES(cat_banco_id), cuenta_bancaria=VALUES(cuenta_bancaria),
+                    nivel_academico=VALUES(nivel_academico), cat_banco_id=VALUES(cat_banco_id), cuenta_sufijo=VALUES(cuenta_sufijo),
                     cat_cargo_nominal_id=VALUES(cat_cargo_nominal_id), horas_laborales=VALUES(horas_laborales), cat_parroquia_id=VALUES(cat_parroquia_id),
                     centro_votacion=VALUES(centro_votacion), tipo_sangre=VALUES(tipo_sangre), talla_camisa=VALUES(talla_camisa),
                     talla_pantalon=VALUES(talla_pantalon), talla_calzado=VALUES(talla_calzado)")
                 ->execute([
                     $pid, $estCiv, intval($d['cantidad_hijos'] ?? 0), $d['etnia'] ?? null,
                     $fMppe, $dependencia_id, $turno, $d['nivel_academico'] ?? null,
-                    $banco_id, $d['cuenta_bancaria'] ?? null, $cargo_nominal_id, intval($d['horas_laborales'] ?? 0),
+                    $banco_id, $cuenta_sufijo, $cargo_nominal_id, intval($d['horas_laborales'] ?? 0),
                     $parroquia_id, $d['centro_votacion'] ?? null, $d['tipo_sangre'] ?? null,
                     $d['talla_camisa'] ?? null, $d['talla_pantalon'] ?? null, $d['talla_calzado'] ?? null
                 ]);
