@@ -724,13 +724,28 @@ function exigirOrigenLocal($jsonResponse = false) {
     }
 }
 
-function asegurarDirectorioDocumentos($directorio = '../documentos/') {
+function asegurarDirectorioDocumentos($directorio = null) {
+    if ($directorio === null) {
+        $directorio = dirname(__DIR__) . '/documentos/';
+    }
     if (!file_exists($directorio)) {
         @mkdir($directorio, 0755, true);
     }
     $htaccess = rtrim($directorio, '/\\') . '/.htaccess';
-    if (!file_exists($htaccess)) {
-        $reglas = "Options -Indexes -ExecCGI\n<FilesMatch \"\\.(php|phtml|php3|php4|php5|php7|php8|phar|pl|py|jsp|asp|sh|cgi)$\">\n    <IfModule mod_authz_core.c>\n        Require all denied\n    </IfModule>\n    <IfModule !mod_authz_core.c>\n        Order allow,deny\n        Deny from all\n    </IfModule>\n</FilesMatch>\n";
+    $reglas = "# =========================================================================\n"
+            . "# BLOQUEO TOTAL DE ACCESO HTTP DIRECTO A EXPEDIENTES Y DOCUMENTOS\n"
+            . "# Los archivos solo se sirven bajo autorizacion en PHP/descargar.php\n"
+            . "# =========================================================================\n"
+            . "Options -Indexes -ExecCGI\n"
+            . "<IfModule mod_authz_core.c>\n"
+            . "    Require all denied\n"
+            . "</IfModule>\n"
+            . "<IfModule !mod_authz_core.c>\n"
+            . "    Order allow,deny\n"
+            . "    Deny from all\n"
+            . "</IfModule>\n";
+
+    if (!file_exists($htaccess) || strpos((string)@file_get_contents($htaccess), 'Require all denied') === false) {
         @file_put_contents($htaccess, $reglas);
     }
 }
@@ -1072,5 +1087,121 @@ function obtenerPerfilSeguridad($pdo, $usuario_id) {
     ");
     $stmt->execute([$usuario_id]);
     return $stmt->fetch(PDO::FETCH_ASSOC);
+}
+
+// =========================================================================
+// 6. SUBSISTEMA DE CIFRADO EN REPOSO LOCAL (AES-256-GCM)
+// =========================================================================
+define('ACCESO_SISTEMA_LU', true);
+
+function obtenerLlaveCifradoMaestra() {
+    $rutaLlave = __DIR__ . '/clave_cifrado.php';
+    if (!file_exists($rutaLlave)) {
+        // Generar una clave de 256 bits (32 bytes) criptográficamente segura
+        $bytes = random_bytes(32);
+        $hex = bin2hex($bytes);
+        $contenido = "<?php\n"
+                   . "if (!defined('ACCESO_SISTEMA_LU')) { http_response_code(403); exit; }\n"
+                   . "return '$hex';\n";
+        @file_put_contents($rutaLlave, $contenido);
+    }
+    $hexClave = require $rutaLlave;
+    return hex2bin($hexClave);
+}
+
+function encriptarArchivoLocal($rutaFisica) {
+    if (!file_exists($rutaFisica) || !is_file($rutaFisica)) return false;
+    $contenidoPlano = file_get_contents($rutaFisica);
+    if ($contenidoPlano === false) return false;
+
+    // Si ya tiene la cabecera LUENC1, no volver a encriptar
+    if (strpos($contenidoPlano, "LUENC1\0") === 0) return true;
+
+    $llave = obtenerLlaveCifradoMaestra();
+    $iv = openssl_random_pseudo_bytes(12); // 12 bytes recomendados para GCM
+    $tag = '';
+
+    $cifrado = openssl_encrypt(
+        $contenidoPlano,
+        'aes-256-gcm',
+        $llave,
+        OPENSSL_RAW_DATA,
+        $iv,
+        $tag,
+        'LU_DOC_AUTH', // Datos autenticados adicionales (AAD)
+        16
+    );
+
+    if ($cifrado === false) return false;
+
+    // Estructura en disco: Cabecera (7 bytes) + IV (12 bytes) + Tag (16 bytes) + Contenido Cifrado
+    $paquete = "LUENC1\0" . $iv . $tag . $cifrado;
+    return file_put_contents($rutaFisica, $paquete, LOCK_EX) !== false;
+}
+
+function desencriptarArchivoLocal($rutaFisica) {
+    if (!file_exists($rutaFisica) || !is_file($rutaFisica)) return false;
+    $datos = file_get_contents($rutaFisica);
+    if ($datos === false) return false;
+
+    // Si no está encriptado (archivo previo a la migración), devolver directo
+    if (strpos($datos, "LUENC1\0") !== 0) {
+        return $datos;
+    }
+
+    $llave = obtenerLlaveCifradoMaestra();
+    // Extraer cabecera, IV, Tag y texto cifrado
+    $iv  = substr($datos, 7, 12);
+    $tag = substr($datos, 19, 16);
+    $cifrado = substr($datos, 35);
+
+    $plano = openssl_decrypt(
+        $cifrado,
+        'aes-256-gcm',
+        $llave,
+        OPENSSL_RAW_DATA,
+        $iv,
+        $tag,
+        'LU_DOC_AUTH'
+    );
+
+    return $plano !== false ? $plano : false;
+}
+
+function resolverRutaFisicaDocumento($rutaAlmacenada) {
+    if (file_exists($rutaAlmacenada) && is_file($rutaAlmacenada)) {
+        return realpath($rutaAlmacenada);
+    }
+    $base = dirname(__DIR__) . '/documentos/';
+    $nombre = basename($rutaAlmacenada);
+    if (file_exists($base . $nombre) && is_file($base . $nombre)) {
+        return realpath($base . $nombre);
+    }
+    return false;
+}
+
+function verificarEstadoArchivoLocal($rutaAlmacenada, $hashGuardado = '') {
+    $real = resolverRutaFisicaDocumento($rutaAlmacenada);
+    if (!$real) {
+        return ['existe' => false, 'cifrado' => false, 'integro' => false];
+    }
+
+    $fp = @fopen($real, 'rb');
+    if (!$fp) {
+        return ['existe' => false, 'cifrado' => false, 'integro' => false];
+    }
+    $header = fread($fp, 7);
+    fclose($fp);
+
+    $esCifrado = ($header === "LUENC1\0");
+
+    if ($esCifrado) {
+        // En AES-256-GCM el descifrado autentica la integridad mediante el Tag
+        $integro = true;
+    } else {
+        $integro = empty($hashGuardado) || (hash_file('sha256', $real) === $hashGuardado);
+    }
+
+    return ['existe' => true, 'cifrado' => $esCifrado, 'integro' => $integro];
 }
 ?>

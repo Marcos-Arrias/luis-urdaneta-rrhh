@@ -103,7 +103,7 @@ $queryArbol = $pdo->query("
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Email' LIMIT 1) as correo_electronico,
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto IN ('Dirección Habitación','Dirección') LIMIT 1) as direccion_habitacion,
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Teléfono Personal' LIMIT 1) as telefono,
-           (SELECT d.ruta_archivo FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto
+           (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto_id
     FROM organigrama_jerarquia o
     JOIN personal p ON o.personal_id = p.id
     LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
@@ -127,7 +127,7 @@ foreach ($queryArbol as $row) {
     if ($row['tipo_personal_id'] == 3) { $color = 'ffc107'; $textoColor = '000000'; }
     
     $svgAvatar = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' fill='%23$color'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23$textoColor' font-size='40' font-family='Arial' font-weight='bold'>" . rawurlencode($iniciales) . "</text></svg>";
-    $img = !empty($row['foto']) ? obtenerRutaMiniatura($row['foto']) : $svgAvatar;
+    $img = !empty($row['foto_id']) ? ('../PHP/descargar.php?id=' . (int)$row['foto_id'] . '&thumb=1') : $svgAvatar;
     $tPers = (int)($row['tipo_personal_id'] ?: 1);
 
     $data_tree[] = [
@@ -157,7 +157,7 @@ $empleados = $puedeCrear ? $pdo->query("
            p.cedula, p.fecha_ingreso, p.estado_laboral,
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Teléfono Personal' LIMIT 1) as telefono,
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Email' LIMIT 1) as correo_electronico,
-           (SELECT d.ruta_archivo FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto
+           (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto_id
     FROM personal p 
     JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
     JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id 

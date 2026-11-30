@@ -326,6 +326,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                     $rutaFinal = $directorio . $nombre_codigo;
                     if (move_uploaded_file($tmpName, $rutaFinal)) {
+                        encriptarArchivoLocal($rutaFinal);
                         $archivosMovidos[] = $rutaFinal;
                         $pdo->prepare("INSERT INTO documentos (tipo_documento_id, codigo_archivo, nombre_original, ruta_archivo, mime_type, tamano_bytes, hash_verificacion) VALUES (?, ?, ?, ?, ?, ?, ?)")
                             ->execute([$tipoDocId, $nombre_codigo, $nombreLimpio, $rutaFinal, $mime, $tamano, $hash]);
@@ -420,9 +421,9 @@ $sql = "
            (SELECT GROUP_CONCAT(cp_ale.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_ale ON psp.patologia_id = cp_ale.id WHERE psp.personal_id = p.id AND cp_ale.tipo = 'Alergia') as alergias_medicas,
            (SELECT GROUP_CONCAT(cp_con.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_con ON psp.patologia_id = cp_con.id WHERE psp.personal_id = p.id AND cp_con.tipo = 'Condición Especial') as condiciones_especiales,
            (SELECT GROUP_CONCAT(DISTINCT NULLIF(psp.medicamento_permanente, '') SEPARATOR ', ') FROM personal_salud_patologias psp WHERE psp.personal_id = p.id) as medicamentos_permanentes,
-           (SELECT d.ruta_archivo FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as ruta_foto_carnet,
-           (SELECT d.ruta_archivo FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id AND td.clave = 'CED' ORDER BY d.id DESC LIMIT 1) as ruta_foto_cedula,
-           (SELECT GROUP_CONCAT(CONCAT(td.clave, '::', d.codigo_archivo, '::', d.ruta_archivo) SEPARATOR '||') FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id) as galeria_archivos,
+           (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto_carnet_id,
+           (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id AND td.clave = 'CED' ORDER BY d.id DESC LIMIT 1) as foto_cedula_id,
+           (SELECT GROUP_CONCAT(CONCAT(td.clave, '::', d.codigo_archivo, '::', d.id, '::', d.nombre_original) SEPARATOR '||') FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id) as galeria_archivos,
            (SELECT GROUP_CONCAT(de.documento_id) FROM documentos_enlaces de WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id) as documentos_vinculados_ids,
            pda.*,
            p.id
@@ -562,8 +563,8 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
                         <?php endif; ?>
                         
                         <td class="ps-3 text-nowrap">
-                            <?php if (!empty($d['ruta_foto_cedula'])): ?>
-                                <span class="fw-bold text-primary preview-hover-trigger" style="cursor: pointer;" data-preview-img="<?= htmlspecialchars(obtenerRutaMiniatura($d['ruta_foto_cedula']), ENT_QUOTES, 'UTF-8') ?>" data-preview-title="Cédula V-<?= htmlspecialchars($d['cedula'], ENT_QUOTES, 'UTF-8') ?>">
+                            <?php if (!empty($d['foto_cedula_id'])): ?>
+                                <span class="fw-bold text-primary preview-hover-trigger" style="cursor: pointer;" data-preview-img="../PHP/descargar.php?id=<?= (int)$d['foto_cedula_id'] ?>&inline=1" data-preview-title="Cédula V-<?= htmlspecialchars($d['cedula'], ENT_QUOTES, 'UTF-8') ?>">
                                     <i class="bi bi-person-vcard me-1"></i><?= htmlspecialchars($d['cedula'], ENT_QUOTES, 'UTF-8') ?>
                                 </span>
                             <?php else: ?>
@@ -572,9 +573,9 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
                         </td>
 
                         <td class="text-nowrap">
-                            <div class="d-flex align-items-center <?= !empty($d['ruta_foto_carnet']) ? 'preview-hover-trigger' : '' ?>" <?= !empty($d['ruta_foto_carnet']) ? 'data-preview-img="' . htmlspecialchars(obtenerRutaMiniatura($d['ruta_foto_carnet']), ENT_QUOTES, 'UTF-8') . '" data-preview-title="' . htmlspecialchars($d['nombres'] . ' ' . $d['apellidos'], ENT_QUOTES, 'UTF-8') . '"' : '' ?>>
-                                <?php if (!empty($d['ruta_foto_carnet'])): ?>
-                                    <img src="<?= htmlspecialchars(obtenerRutaMiniatura($d['ruta_foto_carnet']), ENT_QUOTES, 'UTF-8') ?>" class="avatar-thumb me-3 shadow-sm" loading="lazy" alt="Foto">
+                            <div class="d-flex align-items-center <?= !empty($d['foto_carnet_id']) ? 'preview-hover-trigger' : '' ?>" <?= !empty($d['foto_carnet_id']) ? 'data-preview-img="../PHP/descargar.php?id=' . (int)$d['foto_carnet_id'] . '&inline=1" data-preview-title="' . htmlspecialchars($d['nombres'] . ' ' . $d['apellidos'], ENT_QUOTES, 'UTF-8') . '"' : '' ?>>
+                                <?php if (!empty($d['foto_carnet_id'])): ?>
+                                    <img src="../PHP/descargar.php?id=<?= (int)$d['foto_carnet_id'] ?>&thumb=1" class="avatar-thumb me-3 shadow-sm" loading="lazy" alt="Foto">
                                 <?php else: ?>
                                     <?php 
                                     $avBg = 'bg-primary text-white';

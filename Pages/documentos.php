@@ -3,13 +3,14 @@ require_once '../PHP/connection.php';
 
 // 1. PROTECCIÓN RBAC DE LA VISTA (HTTP 403)
 exigirAccesoVista($pdo, '/Pages/documentos.php', 'LEER');
-$usuario_actual_id = $_SESSION['admin_id'] ?? 0;
+$usuario_actual_id = (int)($_SESSION['admin_id'] ?? 0);
 
 $puedeCrear    = tienePermisoVista($pdo, $usuario_actual_id, '/Pages/documentos.php', 'CREAR');
 $puedeEditar   = tienePermisoVista($pdo, $usuario_actual_id, '/Pages/documentos.php', 'EDITAR');
 $puedeEliminar = tienePermisoVista($pdo, $usuario_actual_id, '/Pages/documentos.php', 'ELIMINAR');
+$esSuperAdmin  = ((int)($_SESSION['rol_id'] ?? 0) === 1 || strcasecmp($_SESSION['rol_nombre'] ?? '', 'SuperAdmin') === 0);
 
-// 2. PROCESAMIENTO POST CON VALIDACIÓN CSRF, RBAC, TRANSACCIONES ACID Y ARCHIVOS SEGUROS
+// 2. PROCESAMIENTO POST (SUBIDA, ASOCIACIÓN, ELIMINACIÓN Y CIFRADO MANUAL)
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     exigirCSRF();
     $accion = $_POST['accion'] ?? '';
@@ -17,6 +18,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $rutaFinal = null;
 
     try {
+        // A. ACCIÓN: MIGRACIÓN / CIFRADO MANUAL EN 1 CLIC
+        if ($accion === 'migrar_cifrado_manual') {
+            if (!$esSuperAdmin && !$puedeCrear) {
+                http_response_code(403);
+                die("Acceso denegado (HTTP 403): Sin permiso para cifrar almacenamiento.");
+            }
+
+            $todosDocs = $pdo->query("SELECT id, codigo_archivo, ruta_archivo FROM documentos")->fetchAll(PDO::FETCH_ASSOC);
+            $cifradosAhora = 0;
+            $yaCifrados    = 0;
+            $noEncontrados = 0;
+
+            foreach ($todosDocs as $docRow) {
+                $real = resolverRutaFisicaDocumento($docRow['ruta_archivo']);
+                if ($real && is_file($real)) {
+                    $datos = @file_get_contents($real, false, null, 0, 7);
+                    if ($datos === "LUENC1\0") {
+                        $yaCifrados++;
+                    } else {
+                        if (encriptarArchivoLocal($real)) {
+                            $cifradosAhora++;
+                        }
+                    }
+                } else {
+                    $noEncontrados++;
+                }
+            }
+
+            // Limpiar miniaturas planas residuales en disco (ahora se procesan en RAM)
+            $thumbsDir = dirname(__DIR__) . '/documentos/thumbs/';
+            if (is_dir($thumbsDir)) {
+                $archivosThumbs = glob($thumbsDir . '*.*');
+                if ($archivosThumbs) {
+                    foreach ($archivosThumbs as $th) @unlink($th);
+                }
+                @rmdir($thumbsDir);
+            }
+
+            registrarHistorial($pdo, 'Documentos', 'ACTUALIZAR', "Cifró manualmente el almacenamiento local ($cifradosAhora archivos cifrados con AES-256-GCM).");
+            header("Location: documentos.php?msg=cifrado_ok&cif=$cifradosAhora&ya=$yaCifrados");
+            exit;
+        }
+
+        // B. ACCIÓN: SUBIR DOCUMENTO
         if ($accion === 'subir_documento') {
             if (!$puedeCrear) {
                 http_response_code(403);
@@ -68,7 +113,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $tipoDocId = $rowTipo ? (int)$rowTipo['id'] : 7;
             $clave     = $rowTipo ? $rowTipo['clave'] : 'OTR';
 
-            $dir = '../documentos/';
+            $dir = dirname(__DIR__) . '/documentos/';
             asegurarDirectorioDocumentos($dir);
 
             $ext        = $val['ext'];
@@ -79,17 +124,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $codigo = sprintf("DOC_%s_%s_%s.%s", $clave, date('Ymd_His'), bin2hex(random_bytes(3)), $ext);
             $rutaFinal = $dir . $codigo;
+            $rutaRelativaBD = '../documentos/' . $codigo;
 
             if (move_uploaded_file($_FILES['archivo']['tmp_name'], $rutaFinal)) {
+                // Cifrado local inmediato en reposo (AES-256-GCM)
+                encriptarArchivoLocal($rutaFinal);
+
                 $pdo->beginTransaction();
                 $stmtDoc = $pdo->prepare("INSERT INTO documentos (tipo_documento_id, codigo_archivo, nombre_original, ruta_archivo, mime_type, tamano_bytes, hash_verificacion) VALUES (?, ?, ?, ?, ?, ?, ?)");
-                $stmtDoc->execute([$tipoDocId, $codigo, $nombreOrig, $rutaFinal, $mime, $tamano, $hash]);
+                $stmtDoc->execute([$tipoDocId, $codigo, $nombreOrig, $rutaRelativaBD, $mime, $tamano, $hash]);
                 $docId = $pdo->lastInsertId();
 
                 $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, tabla_destino, registro_id, notas) VALUES (?, ?, ?, ?)")
                     ->execute([$docId, $tabla_destino, $registro_id, $notas]);
 
-                registrarHistorial($pdo, 'Documentos', 'CREAR', "Subió el archivo $nombreOrig ($codigo).", $docId);
+                registrarHistorial($pdo, 'Documentos', 'CREAR', "Subió y cifró el archivo $nombreOrig ($codigo).", $docId);
                 $pdo->commit();
                 header("Location: documentos.php?msg=subido");
                 exit;
@@ -97,6 +146,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             header("Location: documentos.php?msg=err_archivo");
             exit;
         }
+
+        // C. ACCIÓN: ASOCIAR DOCUMENTO EXISTENTE
         elseif ($accion === 'vincular_extra') {
             if (!$puedeEditar) {
                 http_response_code(403);
@@ -148,6 +199,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             header("Location: documentos.php?msg=vinculado");
             exit;
         }
+
+        // D. ACCIÓN: ELIMINAR DOCUMENTO
         elseif ($accion === 'eliminar_documento') {
             if (!$puedeEliminar) {
                 http_response_code(403);
@@ -166,15 +219,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $pdo->commit();
 
-            // Borrar archivo físico y miniatura solo después de confirmar COMMIT en BD
             if ($doc) {
-                $baseDirReal = realpath(__DIR__ . '/../documentos');
-                $rutaReal    = realpath($doc['ruta_archivo']);
-                if ($baseDirReal && $rutaReal && strpos($rutaReal, $baseDirReal . DIRECTORY_SEPARATOR) === 0 && is_file($rutaReal)) {
-                    @unlink($rutaReal);
-                    $rutaThumb = dirname($rutaReal) . DIRECTORY_SEPARATOR . 'thumbs' . DIRECTORY_SEPARATOR . 'thumb_' . pathinfo($rutaReal, PATHINFO_FILENAME) . '.jpg';
-                    if (is_file($rutaThumb)) @unlink($rutaThumb);
-                }
+                $real = resolverRutaFisicaDocumento($doc['ruta_archivo']);
+                if ($real && is_file($real)) @unlink($real);
             }
             header("Location: documentos.php?msg=eliminado");
             exit;
@@ -186,12 +233,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+// 3. CONSULTAS Y ANÁLISIS DE ESTADO CRIPTOGRÁFICO
 $documentos = $pdo->query("
     SELECT d.*, td.clave, td.nombre as tipo_nombre
     FROM documentos d
     JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id
     ORDER BY d.fecha_subida DESC
-")->fetchAll();
+")->fetchAll(PDO::FETCH_ASSOC);
 
 $enlacesRaw = $pdo->query("
     SELECT de.*, 
@@ -200,7 +248,7 @@ $enlacesRaw = $pdo->query("
     FROM documentos_enlaces de
     LEFT JOIN personal p ON de.tabla_destino = 'personal' AND de.registro_id = p.id
     LEFT JOIN cronograma_eventos ce ON de.tabla_destino = 'cronograma_eventos' AND de.registro_id = ce.id
-")->fetchAll();
+")->fetchAll(PDO::FETCH_ASSOC);
 
 $enlacesPorDoc = [];
 foreach ($enlacesRaw as $e) {
@@ -210,11 +258,18 @@ foreach ($enlacesRaw as $e) {
 $totalDocs = count($documentos);
 $totalBytes = 0;
 $archivosDisponibles = 0;
+$archivosCifrados = 0;
+
 foreach ($documentos as $idx => $doc) {
     $totalBytes += (int)$doc['tamano_bytes'];
-    $archivoIntegro = file_exists($doc['ruta_archivo']) && (empty($doc['hash_verificacion']) || hash_file('sha256', $doc['ruta_archivo']) === $doc['hash_verificacion']);
-    $documentos[$idx]['integro'] = $archivoIntegro;
-    if ($archivoIntegro) $archivosDisponibles++;
+    $estado = verificarEstadoArchivoLocal($doc['ruta_archivo'], $doc['hash_verificacion'] ?? '');
+
+    $documentos[$idx]['existe']   = $estado['existe'];
+    $documentos[$idx]['cifrado']  = $estado['cifrado'];
+    $documentos[$idx]['integro']  = $estado['integro'];
+
+    if ($estado['existe'] && $estado['integro']) $archivosDisponibles++;
+    if ($estado['existe'] && $estado['cifrado']) $archivosCifrados++;
 }
 $tamanoMB = number_format($totalBytes / 1048576, 2);
 
@@ -234,21 +289,29 @@ include '../Includes/sidebar.php';
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
     <div>
         <h2 class="fw-bold mb-0"><i class="bi bi-folder2-open me-2 text-primary"></i> Archivo Digital</h2>
-        <p class="text-muted small mb-0">Carpeta centralizada para guardar y organizar los documentos de la institución y del personal.</p>
+        <p class="text-muted small mb-0">Carpeta centralizada y protegida con cifrado en reposo AES-256-GCM.</p>
     </div>
-    <?php if ($puedeCrear): ?>
-    <button class="btn btn-primary shadow-sm rounded-pill px-4 fw-bold" data-bs-toggle="modal" data-bs-target="#modalSubirDoc">
-        <i class="bi bi-cloud-arrow-up-fill me-2"></i> Subir Documento
-    </button>
-    <?php endif; ?>
+    <div class="d-flex flex-wrap gap-2">
+        <?php if ($esSuperAdmin || $puedeCrear): ?>
+        <button type="button" class="btn btn-outline-warning rounded-pill px-3 fw-bold shadow-sm" data-bs-toggle="modal" data-bs-target="#modalMigrarCifrado">
+            <i class="bi bi-shield-lock-fill me-1"></i> Cifrar Almacenamiento
+        </button>
+        <?php endif; ?>
+        <?php if ($puedeCrear): ?>
+        <button class="btn btn-primary shadow-sm rounded-pill px-4 fw-bold" data-bs-toggle="modal" data-bs-target="#modalSubirDoc">
+            <i class="bi bi-cloud-arrow-up-fill me-2"></i> Subir Documento
+        </button>
+        <?php endif; ?>
+    </div>
 </div>
 
 <?php if (isset($_GET['msg'])): ?>
     <?php 
     $msgs = [
-        'subido'      => ['success', 'El documento se guardó correctamente.'],
+        'subido'      => ['success', 'El documento se subió y cifró correctamente en el almacenamiento local.'],
         'vinculado'   => ['info', 'El documento fue asociado correctamente.'],
-        'eliminado'   => ['danger', 'El documento fue eliminado.'],
+        'eliminado'   => ['danger', 'El documento fue eliminado del sistema y del disco.'],
+        'cifrado_ok'  => ['success', '¡Migración completada! Se cifraron ' . intval($_GET['cif'] ?? 0) . ' archivo(s) con AES-256-GCM. (' . intval($_GET['ya'] ?? 0) . ' ya estaban cifrados).'],
         'err_archivo' => ['warning', 'Debe seleccionar un archivo válido.'],
         'err_ext'     => ['danger', 'Archivo rechazado: extensión o formato no permitido.'],
         'err_destino' => ['warning', 'Debes seleccionar a una persona o evento válido de la lista.']
@@ -261,7 +324,7 @@ include '../Includes/sidebar.php';
     <?php endif; ?>
 <?php endif; ?>
 
-<!-- RESUMEN -->
+<!-- RESUMEN DE ESTADO Y SEGURIDAD -->
 <div class="row mb-4">
     <div class="col-md-4 mb-2">
         <div class="card border-0 shadow-sm h-100 dash-card">
@@ -282,8 +345,16 @@ include '../Includes/sidebar.php';
     <div class="col-md-4 mb-2">
         <div class="card border-0 shadow-sm h-100 dash-card">
             <div class="card-body d-flex justify-content-between align-items-center p-3">
-                <div><span class="text-muted small fw-bold text-uppercase">Archivos en Buen Estado</span><h2 class="mb-0 fw-black mt-1"><?= $archivosDisponibles ?> / <?= $totalDocs ?></h2></div>
-                <div class="icon-circle bg-success-subtle text-success"><i class="bi bi-patch-check-fill fs-4"></i></div>
+                <div>
+                    <span class="text-muted small fw-bold text-uppercase">Seguridad de Archivos</span>
+                    <h2 class="mb-0 fw-black mt-1">
+                        <?= $archivosCifrados ?> / <?= $totalDocs ?>
+                        <small class="fs-6 text-muted fw-normal">Cifrados</small>
+                    </h2>
+                </div>
+                <div class="icon-circle <?= ($archivosCifrados === $totalDocs && $totalDocs > 0) ? 'bg-success-subtle text-success' : 'bg-warning-subtle text-warning-emphasis' ?>">
+                    <i class="bi bi-shield-lock-fill fs-4"></i>
+                </div>
             </div>
         </div>
     </div>
@@ -328,7 +399,7 @@ include '../Includes/sidebar.php';
                     <th class="ps-4">Nombre del Archivo</th>
                     <th>Tipo</th>
                     <th>Asociado a</th>
-                    <th class="text-center">Tamaño y Estado</th>
+                    <th class="text-center">Cifrado y Estado</th>
                     <th class="text-center">Fecha</th>
                     <th class="text-center">Acciones</th>
                 </tr>
@@ -344,8 +415,8 @@ include '../Includes/sidebar.php';
                     <tr class="fila-doc" data-tipo="<?= htmlspecialchars($d['clave']) ?>" data-entidad="<?= htmlspecialchars($entidadesLista) ?>">
                         <td class="ps-4">
                             <div class="d-flex align-items-center">
-                                <?php if ($esImagen && file_exists($d['ruta_archivo'])): ?>
-                                    <img src="<?= htmlspecialchars(obtenerRutaMiniatura($d['ruta_archivo'])) ?>" class="file-thumb me-3 border shadow-sm" loading="lazy" alt="Miniatura">
+                                <?php if ($esImagen && $d['existe']): ?>
+                                    <img src="../PHP/descargar.php?id=<?= (int)$d['id'] ?>&thumb=1" class="file-thumb me-3 border shadow-sm" loading="lazy" alt="Miniatura">
                                 <?php elseif ($esPdf): ?>
                                     <div class="file-thumb me-3 bg-danger-subtle text-danger d-flex align-items-center justify-content-center fs-4 border"><i class="bi bi-file-earmark-pdf-fill"></i></div>
                                 <?php else: ?>
@@ -380,16 +451,28 @@ include '../Includes/sidebar.php';
                             </div>
                         </td>
                         <td class="text-center small">
-                            <div class="fw-bold"><?= number_format($d['tamano_bytes'] / 1024, 1) ?> KB</div>
-                            <?php if ($d['integro']): ?>
-                                <span class="badge bg-success-subtle text-success border border-success-subtle">
-                                    <i class="bi bi-check-circle me-1"></i> Verificado
-                                </span>
-                            <?php else: ?>
-                                <span class="badge bg-danger-subtle text-danger border">
-                                    <i class="bi bi-exclamation-triangle me-1"></i> No encontrado
-                                </span>
-                            <?php endif; ?>
+                            <div class="fw-bold mb-1"><?= number_format($d['tamano_bytes'] / 1024, 1) ?> KB</div>
+                            <div class="d-flex justify-content-center flex-wrap gap-1">
+                                <?php if ($d['cifrado']): ?>
+                                    <span class="badge bg-primary-subtle text-primary border border-primary-subtle" title="Cifrado en reposo con AES-256-GCM">
+                                        <i class="bi bi-lock-fill me-1"></i>AES-256
+                                    </span>
+                                <?php else: ?>
+                                    <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" title="Archivo en texto plano. Usa 'Cifrar Almacenamiento' para protegerlo">
+                                        <i class="bi bi-unlock-fill me-1"></i>Sin Cifrar
+                                    </span>
+                                <?php endif; ?>
+
+                                <?php if ($d['existe'] && $d['integro']): ?>
+                                    <span class="badge bg-success-subtle text-success border border-success-subtle">
+                                        <i class="bi bi-check-circle me-1"></i>Verificado
+                                    </span>
+                                <?php else: ?>
+                                    <span class="badge bg-danger-subtle text-danger border">
+                                        <i class="bi bi-exclamation-triangle me-1"></i>No encontrado
+                                    </span>
+                                <?php endif; ?>
+                            </div>
                         </td>
                         <td class="text-center text-muted small">
                             <?= date('d/m/Y', strtotime($d['fecha_subida'])) ?><br>
@@ -397,12 +480,12 @@ include '../Includes/sidebar.php';
                         </td>
                         <td class="text-center text-nowrap">
                             <?php if ($esImagen || $esPdf): ?>
-                                <button class="btn btn-sm btn-icon-theme text-info rounded-circle me-1" onclick='previsualizarArchivo(<?= htmlspecialchars(json_encode($d['ruta_archivo']), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode($d['nombre_original']), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode($d['mime_type']), ENT_QUOTES, 'UTF-8') ?>)' title="Ver Documento">
+                                <button class="btn btn-sm btn-icon-theme text-info rounded-circle me-1" onclick='previsualizarArchivo("../PHP/descargar.php?id=<?= (int)$d['id'] ?>&inline=1", <?= htmlspecialchars(json_encode($d['nombre_original']), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode($d['mime_type']), ENT_QUOTES, 'UTF-8') ?>)' title="Ver Documento">
                                     <i class="bi bi-eye-fill"></i>
                                 </button>
                             <?php endif; ?>
 
-                            <a href="<?= htmlspecialchars($d['ruta_archivo']) ?>" download="<?= htmlspecialchars($d['nombre_original']) ?>" class="btn btn-sm btn-icon-theme text-primary rounded-circle me-1" title="Descargar">
+                            <a href="../PHP/descargar.php?id=<?= (int)$d['id'] ?>" class="btn btn-sm btn-icon-theme text-primary rounded-circle me-1" title="Descargar">
                                 <i class="bi bi-download"></i>
                             </a>
 
@@ -431,21 +514,56 @@ include '../Includes/sidebar.php';
     </div>
 
     <div class="card-footer bg-body border-top py-2 px-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
-     <div class="d-flex align-items-center gap-2 small text-muted">
-         <span>Mostrar</span>
-         <select id="docsPorPagina" class="form-select form-select-sm" style="width: auto;">
-             <option value="10" selected>10</option>
-             <option value="25">25</option>
-             <option value="50">50</option>
-             <option value="999999">Todos</option>
-         </select>
-         <span id="docsInfoPaginacion">Mostrando 0 de 0</span>
-     </div>
-     <nav aria-label="Paginación de documentos">
-         <ul class="pagination pagination-sm mb-0" id="docsPaginacionUl"></ul>
-     </nav>
- </div>
+        <div class="d-flex align-items-center gap-2 small text-muted">
+            <span>Mostrar</span>
+            <select id="docsPorPagina" class="form-select form-select-sm" style="width: auto;">
+                <option value="10" selected>10</option>
+                <option value="25">25</option>
+                <option value="50">50</option>
+                <option value="999999">Todos</option>
+            </select>
+            <span id="docsInfoPaginacion">Mostrando 0 de 0</span>
+        </div>
+        <nav aria-label="Paginación de documentos">
+            <ul class="pagination pagination-sm mb-0" id="docsPaginacionUl"></ul>
+        </nav>
+    </div>
 </div>
+
+<!-- MODAL: CONFIRMAR MIGRACIÓN MANUAL DE CIFRADO -->
+<?php if ($esSuperAdmin || $puedeCrear): ?>
+<div class="modal fade" id="modalMigrarCifrado" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <form action="" method="POST" class="modal-content border-0 shadow-lg">
+            <div class="modal-header bg-warning text-dark py-3">
+                <h5 class="modal-title fw-bold"><i class="bi bi-shield-lock-fill me-2"></i>Cifrar Almacenamiento Local</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body bg-body-tertiary">
+                <?= campoCSRF() ?>
+                <input type="hidden" name="accion" value="migrar_cifrado_manual">
+
+                <p class="small mb-3">
+                    Esta acción examina todos los documentos del disco duro y aplica cifrado militar <strong>AES-256-GCM</strong> a cualquier archivo que aún esté en texto plano.
+                </p>
+                <div class="alert alert-info bg-info-subtle text-info-emphasis border-0 small mb-2">
+                    <i class="bi bi-info-circle-fill me-1"></i>
+                    <strong>Efecto en Windows:</strong> Si alguien abre la carpeta <code>documentos/</code> desde el Explorador de Archivos de Windows, las fotos y PDFs no se podrán abrir ni ver.
+                </div>
+                <div class="alert alert-success bg-success-subtle text-success border-0 small mb-0">
+                    <i class="bi bi-check-circle-fill me-1"></i>
+                    <strong>Efecto en el sistema web:</strong> Los usuarios autorizados seguirán viendo fotos, miniaturas y descargas con total normalidad y descifrado al vuelo en RAM.
+                </div>
+            </div>
+            <div class="modal-footer border-0 bg-body">
+                <button type="submit" class="btn btn-warning w-100 fw-bold text-dark">
+                    <i class="bi bi-shield-check me-1"></i> Iniciar Cifrado de Documentos Ahora
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+<?php endif; ?>
 
 <!-- MODAL 1: SUBIR NUEVO DOCUMENTO -->
 <?php if ($puedeCrear): ?>
@@ -503,7 +621,7 @@ include '../Includes/sidebar.php';
                 </div>
             </div>
             <div class="modal-footer border-0 bg-body">
-                <button type="submit" class="btn btn-primary w-100 fw-bold">Guardar Documento</button>
+                <button type="submit" class="btn btn-primary w-100 fw-bold">Guardar y Cifrar Documento</button>
             </div>
         </form>
     </div>
@@ -579,11 +697,11 @@ function toggleDestinoSubir() {
     let divE = document.getElementById('div_subir_evento');
     let selE = document.getElementById('sel_subir_evento');
 
-    divP.classList.add('d-none'); if (selP) selP.disabled = true;
-    divE.classList.add('d-none'); if (selE) selE.disabled = true;
+    divP?.classList.add('d-none'); if (selP) selP.disabled = true;
+    divE?.classList.add('d-none'); if (selE) selE.disabled = true;
 
-    if (val === 'personal') { divP.classList.remove('d-none'); if (selP) selP.disabled = false; }
-    if (val === 'cronograma_eventos') { divE.classList.remove('d-none'); if (selE) selE.disabled = false; }
+    if (val === 'personal') { divP?.classList.remove('d-none'); if (selP) selP.disabled = false; }
+    if (val === 'cronograma_eventos') { divE?.classList.remove('d-none'); if (selE) selE.disabled = false; }
 }
 
 function toggleDestinoVincular() {
@@ -595,11 +713,11 @@ function toggleDestinoVincular() {
     let divE = document.getElementById('div_vinc_evento');
     let selE = document.getElementById('sel_vinc_evento');
 
-    divP.classList.add('d-none'); if (selP) selP.disabled = true;
-    divE.classList.add('d-none'); if (selE) selE.disabled = true;
+    divP?.classList.add('d-none'); if (selP) selP.disabled = true;
+    divE?.classList.add('d-none'); if (selE) selE.disabled = true;
 
-    if (val === 'personal') { divP.classList.remove('d-none'); if (selP) selP.disabled = false; }
-    if (val === 'cronograma_eventos') { divE.classList.remove('d-none'); if (selE) selE.disabled = false; }
+    if (val === 'personal') { divP?.classList.remove('d-none'); if (selP) selP.disabled = false; }
+    if (val === 'cronograma_eventos') { divE?.classList.remove('d-none'); if (selE) selE.disabled = false; }
 }
 
 document.getElementById('formSubirDoc')?.addEventListener('submit', function(e) {
@@ -623,20 +741,20 @@ function abrirModalVincular(docId, docNombre) {
     new bootstrap.Modal(document.getElementById('modalVincularExtra')).show();
 }
 
-function previsualizarArchivo(ruta, titulo, mime) {
+function previsualizarArchivo(urlSegura, titulo, mime) {
     document.getElementById('prevTitulo').innerText = titulo;
     let cont = document.getElementById('prevContenedor');
     cont.innerHTML = '';
     if (mime.startsWith('image/')) {
         const img = document.createElement('img');
-        img.src = ruta;
+        img.src = urlSegura;
         img.className = 'img-fluid rounded shadow';
         img.style.maxHeight = '80vh';
         img.alt = titulo;
         cont.appendChild(img);
     } else if (mime === 'application/pdf') {
         const iframe = document.createElement('iframe');
-        iframe.src = ruta;
+        iframe.src = urlSegura;
         iframe.style.width = '100%';
         iframe.style.height = '80vh';
         iframe.style.border = 'none';
@@ -648,9 +766,9 @@ function previsualizarArchivo(ruta, titulo, mime) {
 let docsPaginaActual = 1;
 
 function aplicarFiltrosDocs() {
-    let txt = document.getElementById('buscadorDocs').value.toLowerCase();
-    let tipo = document.getElementById('filtroTipoDoc').value;
-    let ent = document.getElementById('filtroEntidadDoc').value;
+    let txt = document.getElementById('buscadorDocs')?.value.toLowerCase() || '';
+    let tipo = document.getElementById('filtroTipoDoc')?.value || 'todos';
+    let ent = document.getElementById('filtroEntidadDoc')?.value || 'todos';
 
     document.querySelectorAll('#tablaDocumentos tbody tr.fila-doc').forEach(tr => {
         let coincideTxt = tr.innerText.toLowerCase().includes(txt);
@@ -720,9 +838,9 @@ document.getElementById('docsPorPagina')?.addEventListener('change', () => {
     docsPaginaActual = 1;
     renderizarPaginacionDocs();
 });
-document.getElementById('buscadorDocs').addEventListener('input', aplicarFiltrosDocs);
-document.getElementById('filtroTipoDoc').addEventListener('change', aplicarFiltrosDocs);
-document.getElementById('filtroEntidadDoc').addEventListener('change', aplicarFiltrosDocs);
+document.getElementById('buscadorDocs')?.addEventListener('input', aplicarFiltrosDocs);
+document.getElementById('filtroTipoDoc')?.addEventListener('change', aplicarFiltrosDocs);
+document.getElementById('filtroEntidadDoc')?.addEventListener('change', aplicarFiltrosDocs);
 
 document.addEventListener('DOMContentLoaded', () => {
     toggleDestinoSubir();

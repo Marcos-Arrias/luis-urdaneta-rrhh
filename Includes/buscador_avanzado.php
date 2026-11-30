@@ -432,7 +432,7 @@ async function ejecutarBusquedaAvanzada() {
                         ${d.vinculos_txt ? `<div class="small text-info mt-1">${escHtml(d.vinculos_txt)}</div>` : ''}
                     </div>
                     <div class="d-flex gap-2">
-                        <a href="${escHtml(d.ruta_archivo)}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill"><i class="bi bi-eye"></i> Abrir</a>
+                        <a href="../PHP/descargar.php?id=${encodeURIComponent(d.id)}&inline=1" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill"><i class="bi bi-eye"></i> Abrir</a>
                         <a href="documentos.php?q=${encodeURIComponent(d.codigo_archivo)}" class="btn btn-sm btn-primary rounded-pill">Ver en Archivos</a>
                     </div>
                 </div>`;

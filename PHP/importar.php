@@ -126,6 +126,7 @@ elseif ($tipo === 'documento_personal' && isset($_FILES['archivo_adjunto'])) {
         $nombreOrig = basename($_FILES['archivo_adjunto']['name']);
 
         if (move_uploaded_file($_FILES['archivo_adjunto']['tmp_name'], $rutaFinal)) {
+            encriptarArchivoLocal($rutaFinal);
             $pdo->beginTransaction();
             try {
                 $pdo->prepare("INSERT INTO documentos (tipo_documento_id, codigo_archivo, nombre_original, ruta_archivo, mime_type, tamano_bytes, hash_verificacion) VALUES (?, ?, ?, ?, ?, ?, ?)")

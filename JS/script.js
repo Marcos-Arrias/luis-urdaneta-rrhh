@@ -129,11 +129,18 @@ function verDetallesExtra(btn) {
                     let partes = item.split("::");
                     let clave  = partes[0] || "OTR";
                     let codigo = partes[1] || "Archivo";
-                    let ruta   = partes[2] || "#";
+                    let idDoc  = partes[2] || "";
+                    let nombre = partes[3] || codigo;
                     let badgeClass = clave === 'FOT' ? 'bg-success' : (clave === 'CED' ? 'bg-primary' : 'bg-secondary');
 
                     let a = document.createElement("a");
-                    a.href = ruta;
+                    if (idDoc && !isNaN(idDoc)) {
+                        a.href = "../PHP/descargar.php?id=" + encodeURIComponent(idDoc) + "&inline=1";
+                    } else if (codigo) {
+                        a.href = "../PHP/descargar.php?codigo=" + encodeURIComponent(codigo) + "&inline=1";
+                    } else {
+                        a.href = "#";
+                    }
                     a.target = "_blank";
                     a.rel = "noopener noreferrer";
                     a.className = `badge ${badgeClass} text-decoration-none p-2 shadow-sm`;
@@ -141,7 +148,7 @@ function verDetallesExtra(btn) {
                     let icon = document.createElement("i");
                     icon.className = "bi bi-file-earmark-arrow-down me-1";
                     a.appendChild(icon);
-                    a.appendChild(document.createTextNode(codigo));
+                    a.appendChild(document.createTextNode(nombre));
                     galeria.appendChild(a);
                 });
             } else {
