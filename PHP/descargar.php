@@ -23,12 +23,12 @@ if ($docId <= 0 && $codigo === '') {
     die('Solicitud inválida: Falta el identificador del documento.');
 }
 
-// 3. CONSULTAR METADATOS DEL DOCUMENTO EN BD
+// 3. CONSULTAR METADATOS DEL DOCUMENTO EN BD (3FN)
 if ($docId > 0) {
     $stmt = $pdo->prepare("
         SELECT d.*, td.clave AS tipo_clave, td.nombre AS tipo_nombre
         FROM documentos d
-        JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id
+        JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id
         WHERE d.id = ?
         LIMIT 1
     ");
@@ -37,7 +37,7 @@ if ($docId > 0) {
     $stmt = $pdo->prepare("
         SELECT d.*, td.clave AS tipo_clave, td.nombre AS tipo_nombre
         FROM documentos d
-        JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id
+        JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id
         WHERE d.codigo_archivo = ?
         LIMIT 1
     ");
@@ -51,7 +51,7 @@ if (!$doc) {
     die('Documento no encontrado en el sistema.');
 }
 
-// 4. CONTROL DE ACCESO RBAC GRANULAR
+// 4. CONTROL DE ACCESO RBAC GRANULAR (ARCO EXCLUSIVO)
 $autorizado = false;
 
 if ($esSuperAdmin) {
@@ -60,14 +60,18 @@ if ($esSuperAdmin) {
     $autorizado = true;
 } else {
     $stEnlaces = $pdo->prepare("
-        SELECT de.tabla_destino, de.registro_id,
-               c.tipo_personal_id, td.clave AS tipo_doc_clave
+        SELECT de.personal_id,
+               de.asistencia_id,
+               de.cronograma_evento_id,
+               de.es_institucional,
+               c.cat_tipo_personal_id,
+               td.clave AS tipo_doc_clave
         FROM documentos_enlaces de
         JOIN documentos d ON de.documento_id = d.id
-        JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id
-        LEFT JOIN personal p ON de.tabla_destino = 'personal' AND de.registro_id = p.id
+        JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id
+        LEFT JOIN personal p ON de.personal_id = p.id
         LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-        LEFT JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
+        LEFT JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
         WHERE de.documento_id = ?
     ");
     $stEnlaces->execute([$doc['id']]);
@@ -75,8 +79,8 @@ if ($esSuperAdmin) {
 
     if (!empty($enlaces)) {
         foreach ($enlaces as $enl) {
-            if ($enl['tabla_destino'] === 'personal') {
-                $tPers = (int)($enl['tipo_personal_id'] ?: 1);
+            if ($enl['personal_id'] !== null) {
+                $tPers = (int)($enl['cat_tipo_personal_id'] ?: 1);
                 if (tienePermisoVista($pdo, $uid, '/Pages/personal.php?tipo=' . $tPers, 'LEER')) {
                     $autorizado = true;
                     break;
@@ -85,8 +89,13 @@ if ($esSuperAdmin) {
                     $autorizado = true;
                     break;
                 }
-            } elseif ($enl['tabla_destino'] === 'cronograma_eventos') {
+            } elseif ($enl['cronograma_evento_id'] !== null) {
                 if (tienePermisoVista($pdo, $uid, '/Pages/cronograma.php', 'LEER')) {
+                    $autorizado = true;
+                    break;
+                }
+            } elseif ($enl['asistencia_id'] !== null) {
+                if (tienePermisoVista($pdo, $uid, '/Pages/asistencias.php', 'LEER')) {
                     $autorizado = true;
                     break;
                 }
@@ -169,6 +178,8 @@ header('Content-Type: ' . $mimeFinal);
 header('Content-Length: ' . strlen($contenidoPlano));
 header("Content-Disposition: $disposition; filename=\"$nombreSanitizado\"; filename*=UTF-8''" . rawurlencode($nombreDescarga));
 
-if (ob_get_level() > 0) ob_end_clean();
+while (ob_get_level() > 0) {
+    ob_end_clean();
+}
 echo $contenidoPlano;
 exit;

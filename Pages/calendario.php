@@ -92,7 +92,7 @@ $turnos_raw = $pdo->query("
     FROM horarios_laborales h 
     INNER JOIN personal p ON h.personal_id = p.id 
     LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-    LEFT JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id 
+    LEFT JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id 
     GROUP BY h.id, h.personal_id, h.dia_semana, h.hora_inicio, h.hora_fin, h.actividad, h.color_fondo, p.nombres, p.apellidos
     ORDER BY h.hora_inicio ASC, h.hora_fin ASC
 ")->fetchAll();

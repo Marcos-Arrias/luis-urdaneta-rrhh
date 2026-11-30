@@ -420,8 +420,8 @@ $todo_personal_raw = ($puedeCrear || $puedeEditar)
                COALESCE(MAX(t.nombre), 'Sin Categoría') as tipo
         FROM personal p 
         LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-        LEFT JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id 
-        LEFT JOIN cat_tipos_personal t ON c.tipo_personal_id = t.id 
+        LEFT JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id 
+        LEFT JOIN cat_tipos_personal t ON c.cat_tipo_personal_id = t.id 
         WHERE p.estado_laboral = 'Activo' 
         GROUP BY p.id, p.cedula, p.nombres, p.apellidos
         ORDER BY p.apellidos ASC
