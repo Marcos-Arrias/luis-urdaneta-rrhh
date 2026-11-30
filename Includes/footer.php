@@ -1,6 +1,7 @@
 <?php
 $csrfTokenGlobal = function_exists('generarTokenCSRF') ? generarTokenCSRF() : '';
 $uidTour = $_SESSION['admin_id'] ?? 0;
+$vScriptJs = @filemtime(dirname(__DIR__) . '/JS/script.js') ?: 1;
 $tourPerms = [
     'dashboard'      => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/dashboard.php', 'LEER') : false,
     'personal1'      => (isset($pdo) && function_exists('tienePermisoVista')) ? tienePermisoVista($pdo, $uidTour, '/Pages/personal.php?tipo=1', 'LEER') : false,
@@ -30,7 +31,7 @@ $tourPerms = [
     <!-- Token CSRF global y Carga de JS de Bootstrap Local -->
     <script>window.CSRF_TOKEN = <?= json_encode($csrfTokenGlobal) ?>;</script>
     <script src="../CSS/bootstrap-5.3.8-dist/js/bootstrap.bundle.min.js"></script>
-    <script src="../JS/script.js?v=<?= time() ?>"></script>
+    <script src="../JS/script.js?v=<?= $vScriptJs ?>"></script>
 
     <!-- ======================================================== -->
     <!-- MODAL DE BIENVENIDA / PREGUNTA DE TUTORIAL (1RA VEZ)     -->
@@ -510,7 +511,7 @@ $tourPerms = [
             query: 'tipo=1',
             url: 'personal.php?tipo=1',
             titulo: 'Carga Múltiple de Archivos (Panel Amarillo)',
-            desc: 'En este modal puedes arrastrar varios archivos a la vez y elegir obligatoriamente qué tipo es cada uno (CED, FOT, TIT, MED, SOP, MEM). Todo lo subido va directo al Archivo Digital.',
+            desc: 'En este modal puedes arrastrar varios archivos a la vez y elegir obligatoriamente qué tipo es cada uno (CED, FOT, TIT, MED, SOP, MEM). Todo lo subido se cifra en el Archivo Digital.',
             selector: '#panelSubirDocs',
             accion: 'abrir_modal_personal'
         },
@@ -551,7 +552,7 @@ $tourPerms = [
             pagina: 'organigrama.php',
             url: 'organigrama.php',
             titulo: 'Vista Monocromática y Exportación Offline',
-            desc: 'Activa Blanco y Negro, oculta avatares, cambia la distribución (Mixto, Vertical u Horizontal) y descarga en PNG, PDF o SVG sin usar internet ni mostrar nexos.',
+            desc: 'Activa Blanco y Negro, oculta fotos, cambia la distribución (Mixto, Vertical u Horizontal) y descarga en PNG, PDF o JPG sin usar internet.',
             selector: '#modalExportacion .modal-content',
             accion: 'abrir_modal_org_exportar'
         },
@@ -581,7 +582,7 @@ $tourPerms = [
             pagina: 'asistencias.php',
             url: 'asistencias.php',
             titulo: 'Control de Asistencias y Cierre Diario',
-            desc: 'Consulta y registra asistencias del día. La barra rápida marca Entrada (Presente) la 1.ª vez y Salida la 2.ª vez; al terminar la jornada, las inasistencias se cierran automáticamente.',
+            desc: 'Consulta y registra asistencias del día. La barra rápida marca Entrada (Presente) la 1.ª vez y Salida la 2.ª vez; al terminar la jornada en los días configurados, las inasistencias se cierran automáticamente.',
             selector: 'input[name="cedula_rapida"]',
             accion: 'cerrar_modales'
         },
@@ -610,8 +611,8 @@ $tourPerms = [
             loc: 'Cronograma · Modal',
             pagina: 'cronograma.php',
             url: 'cronograma.php',
-            titulo: 'Crear Actividad con Participantes',
-            desc: 'Define título, rango horario, notas y vincula múltiples trabajadores activos al evento.',
+            titulo: 'Crear Actividad con Roles Individuales',
+            desc: 'Define título, rango horario, notas, convoca trabajadores y asigna un rol individual (o crea un Rol Rápido) para cada participante.',
             selector: '#modalRegistro .modal-content',
             accion: 'abrir_modal:#modalRegistro'
         },
@@ -620,8 +621,8 @@ $tourPerms = [
             loc: 'Archivo Digital',
             pagina: 'documentos.php',
             url: 'documentos.php',
-            titulo: 'Repositorio Documental (SHA-256)',
-            desc: 'Almacena documentos independientes o vinculados a múltiples personas/eventos. Verifica automáticamente su firma SHA-256 (Verificado) y permite previsualizar imágenes y PDFs.',
+            titulo: 'Repositorio Cifrado (AES-256-GCM + SHA-256)',
+            desc: 'Almacena documentos cifrados e independientes o vinculados a múltiples personas/eventos. Verifica automáticamente su integridad (Verificado) y permite previsualizar imágenes y PDFs.',
             selector: '#tablaDocumentos',
             accion: 'cerrar_modales'
         },
@@ -1120,7 +1121,7 @@ $tourPerms = [
         }
 
         const DRAFT_KEY = 'qol_borrador_global_v1';
-        const MODALES_EXCLUIDOS = ['modalBusquedaAvanzada', 'modalBienvenidaTutorial', 'modalPrevisualizar', 'modalElegirTipoPersonal', 'modalOpcionesNodo', 'modalVerDetalles', 'modalBulkMove', 'modalModoPortable', 'modalSolicitudPortable', 'modalHoraCierre'];
+        const MODALES_EXCLUIDOS = ['modalBusquedaAvanzada', 'modalBienvenidaTutorial', 'modalPrevisualizar', 'modalElegirTipoPersonal', 'modalOpcionesNodo', 'modalVerDetalles', 'modalBulkMove', 'modalModoPortable', 'modalSolicitudPortable', 'modalHorarioJornada'];
 
         function leerBorradorGlobal() {
             try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (e) { return null; }

@@ -9,6 +9,7 @@ if (!isset($_SESSION['admin_id'])) {
 }
 
 $uid = (int)$_SESSION['admin_id'];
+$esSuperAdmin = ((int)($_SESSION['rol_id'] ?? 0) === 1 || strcasecmp($_SESSION['rol_nombre'] ?? '', 'SuperAdmin') === 0);
 $modo = $_GET['modo'] ?? 'global';
 $q = trim($_GET['q'] ?? '');
 $tabla = $_GET['tabla'] ?? 'todos';
@@ -77,7 +78,7 @@ if ($modo === 'selector_personal') {
     exit;
 }
 
-// MODO 2: BÚSQUEDA GLOBAL AVANZADA (CON FILTRADO ESTRICTO RBAC POR VISTA)
+// MODO 2: BÚSQUEDA GLOBAL AVANZADA (CON FILTRADO ESTRICTO RBAC POR VISTA Y CATEGORÍA)
 $resultados = [
     'personal'    => [],
     'documentos'  => [],
@@ -146,50 +147,82 @@ if (($tabla === 'todos' || $tabla === 'personal') && !empty($tiposPermitidos)) {
     }
 }
 
-// 2. DOCUMENTOS (ARCO EXCLUSIVO)
+// 2. DOCUMENTOS (ARCO EXCLUSIVO + FILTRO RBAC POR TIPO DE PERSONAL Y VISTA)
 if (($tabla === 'todos' || $tabla === 'documentos') && tienePermisoVista($pdo, $uid, '/Pages/documentos.php', 'LEER')) {
+    $verCronograma  = tienePermisoVista($pdo, $uid, '/Pages/cronograma.php', 'LEER');
+    $verAsistencias = tienePermisoVista($pdo, $uid, '/Pages/asistencias.php', 'LEER');
+
     $f_doc_tipo = intval($_GET['d_tipo'] ?? 0);
-    $f_doc_ent = trim($_GET['d_entidad'] ?? '');
+    $f_doc_ent  = trim($_GET['d_entidad'] ?? '');
 
-    $sql = "
-        SELECT d.id, d.codigo_archivo, d.nombre_original, d.ruta_archivo, d.mime_type, d.fecha_subida,
-               td.clave as tipo_clave, td.nombre as tipo_nombre,
-               GROUP_CONCAT(DISTINCT 
-                   CASE 
-                       WHEN de.personal_id IS NOT NULL THEN CONCAT('👤 ', p.apellidos, ', ', p.nombres)
-                       WHEN de.cronograma_evento_id IS NOT NULL THEN CONCAT('📅 ', ce.titulo)
-                       WHEN de.es_institucional = 1 THEN '🏛️ Documento General'
-                       ELSE ''
-                   END SEPARATOR ' | '
-               ) as vinculos_txt
-        FROM documentos d
-        JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id
-        LEFT JOIN documentos_enlaces de ON d.id = de.documento_id
-        LEFT JOIN personal p ON de.personal_id = p.id
-        LEFT JOIN cronograma_eventos ce ON de.cronograma_evento_id = ce.id
-        WHERE 1=1
-    ";
-    $params = [];
-
-    if ($q !== '') {
-        $sql .= " AND (
-            d.codigo_archivo LIKE ? OR d.nombre_original LIKE ? OR td.clave LIKE ? OR
-            td.nombre LIKE ? OR de.notas LIKE ? OR p.cedula LIKE ? OR
-            p.nombres LIKE ? OR p.apellidos LIKE ? OR ce.titulo LIKE ?
-        )";
-        array_push($params, $like, $like, $like, $like, $like, $like, $like, $like, $like);
+    $bloqueadoPorEntidad = false;
+    if (!$esSuperAdmin) {
+        if ($f_doc_ent === 'personal' && empty($tiposPermitidos)) $bloqueadoPorEntidad = true;
+        if ($f_doc_ent === 'cronograma_eventos' && !$verCronograma) $bloqueadoPorEntidad = true;
+        if ($f_doc_ent === 'asistencias' && !$verAsistencias) $bloqueadoPorEntidad = true;
     }
 
-    if ($f_doc_tipo > 0) { $sql .= " AND td.id = ?"; $params[] = $f_doc_tipo; }
-    if ($f_doc_ent === 'personal') { $sql .= " AND de.personal_id IS NOT NULL"; }
-    elseif ($f_doc_ent === 'cronograma_eventos') { $sql .= " AND de.cronograma_evento_id IS NOT NULL"; }
-    elseif ($f_doc_ent === 'institucional') { $sql .= " AND de.es_institucional = 1"; }
-    elseif ($f_doc_ent === 'asistencias') { $sql .= " AND de.asistencia_id IS NOT NULL"; }
+    if (!$bloqueadoPorEntidad) {
+        $sql = "
+            SELECT d.id, d.codigo_archivo, d.nombre_original, d.ruta_archivo, d.mime_type, d.fecha_subida,
+                   td.clave as tipo_clave, td.nombre as tipo_nombre,
+                   GROUP_CONCAT(DISTINCT 
+                       CASE 
+                           WHEN de.personal_id IS NOT NULL THEN CONCAT('👤 ', p.apellidos, ', ', p.nombres)
+                           WHEN de.cronograma_evento_id IS NOT NULL THEN CONCAT('📅 ', ce.titulo)
+                           WHEN de.asistencia_id IS NOT NULL THEN CONCAT('📋 Asistencia ', DATE_FORMAT(a.fecha, '%d/%m/%Y'))
+                           WHEN de.es_institucional = 1 THEN '🏛️ Documento General'
+                           ELSE ''
+                       END SEPARATOR ' | '
+                   ) as vinculos_txt
+            FROM documentos d
+            JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id
+            LEFT JOIN documentos_enlaces de ON d.id = de.documento_id
+            LEFT JOIN personal p ON de.personal_id = p.id
+            LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
+            LEFT JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+            LEFT JOIN cronograma_eventos ce ON de.cronograma_evento_id = ce.id
+            LEFT JOIN asistencias a ON de.asistencia_id = a.id
+            WHERE 1=1
+        ";
+        $params = [];
 
-    $sql .= " GROUP BY d.id, d.codigo_archivo, d.nombre_original, d.ruta_archivo, d.mime_type, d.fecha_subida, td.clave, td.nombre ORDER BY d.fecha_subida DESC LIMIT $limit";
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute($params);
-    $resultados['documentos'] = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        if (!$esSuperAdmin) {
+            $condsVis = ["de.id IS NULL", "de.es_institucional = 1"];
+            if (!empty($tiposPermitidos)) {
+                $phT = implode(',', array_fill(0, count($tiposPermitidos), '?'));
+                $condsVis[] = "(de.personal_id IS NOT NULL AND (c.cat_tipo_personal_id IN ($phT) OR c.cat_tipo_personal_id IS NULL))";
+                $params = array_merge($params, $tiposPermitidos);
+            }
+            if ($verCronograma) {
+                $condsVis[] = "de.cronograma_evento_id IS NOT NULL";
+            }
+            if ($verAsistencias) {
+                $condsVis[] = "de.asistencia_id IS NOT NULL";
+            }
+            $sql .= " AND (" . implode(' OR ', $condsVis) . ")";
+        }
+
+        if ($q !== '') {
+            $sql .= " AND (
+                d.codigo_archivo LIKE ? OR d.nombre_original LIKE ? OR td.clave LIKE ? OR
+                td.nombre LIKE ? OR de.notas LIKE ? OR p.cedula LIKE ? OR
+                p.nombres LIKE ? OR p.apellidos LIKE ? OR ce.titulo LIKE ?
+            )";
+            array_push($params, $like, $like, $like, $like, $like, $like, $like, $like, $like);
+        }
+
+        if ($f_doc_tipo > 0) { $sql .= " AND td.id = ?"; $params[] = $f_doc_tipo; }
+        if ($f_doc_ent === 'personal') { $sql .= " AND de.personal_id IS NOT NULL"; }
+        elseif ($f_doc_ent === 'cronograma_eventos') { $sql .= " AND de.cronograma_evento_id IS NOT NULL"; }
+        elseif ($f_doc_ent === 'institucional') { $sql .= " AND de.es_institucional = 1"; }
+        elseif ($f_doc_ent === 'asistencias') { $sql .= " AND de.asistencia_id IS NOT NULL"; }
+
+        $sql .= " GROUP BY d.id, d.codigo_archivo, d.nombre_original, d.ruta_archivo, d.mime_type, d.fecha_subida, td.clave, td.nombre ORDER BY d.fecha_subida DESC LIMIT $limit";
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        $resultados['documentos'] = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
 }
 
 // 3. ASISTENCIAS

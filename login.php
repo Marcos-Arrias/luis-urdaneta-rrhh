@@ -31,6 +31,7 @@ $codigoError = $_GET['error'] ?? null;
 $mensajeError = $codigoError !== null
     ? ($erroresLogin[$codigoError] ?? 'Credenciales inválidas o cuenta bloqueada.')
     : null;
+$vEstilosCss = @filemtime(__DIR__ . '/CSS/estilos.css') ?: 1;
 ?>
 <!DOCTYPE html>
 <html lang="es">
@@ -49,7 +50,7 @@ $mensajeError = $codigoError !== null
     <!-- Bootstrap 5 Local (100% Offline) -->
     <link href="CSS/bootstrap-5.3.8-dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="CSS/bootstrap-5.3.8-dist/css/bootstrap-icons/font/bootstrap-icons.css" rel="stylesheet">
-    <link href="CSS/estilos.css?v=<?= time() ?>" rel="stylesheet">
+    <link href="CSS/estilos.css?v=<?= $vEstilosCss ?>" rel="stylesheet">
 
     <style>
         body.login-bg {

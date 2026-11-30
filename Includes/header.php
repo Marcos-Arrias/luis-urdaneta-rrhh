@@ -12,6 +12,7 @@ if (!headers_sent()) {
     header("X-Content-Type-Options: nosniff");
     header("X-Frame-Options: SAMEORIGIN");
 }
+$vEstilosCss = @filemtime(dirname(__DIR__) . '/CSS/estilos.css') ?: 1;
 ?>
 <!DOCTYPE html>
 <html lang="es" class="theme-booting">
@@ -73,7 +74,7 @@ if (!headers_sent()) {
     <!-- Bootstrap 5 + Iconos + CSS Propio (100% Offline) -->
     <link href="../CSS/bootstrap-5.3.8-dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="../CSS/bootstrap-5.3.8-dist/css/bootstrap-icons/font/bootstrap-icons.css" rel="stylesheet">
-    <link href="../CSS/estilos.css?v=<?= time() ?>" rel="stylesheet">
+    <link href="../CSS/estilos.css?v=<?= $vEstilosCss ?>" rel="stylesheet">
 
     <script>
         // CONTROL DE INSTANCIA ÚNICA (PESTAÑAS)
