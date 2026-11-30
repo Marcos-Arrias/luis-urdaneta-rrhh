@@ -1,12 +1,26 @@
 <?php
-// Cargar catálogos para los filtros del Modal de Búsqueda Avanzada
-$busqTiposPersonal = $pdo->query("SELECT id, nombre FROM cat_tipos_personal ORDER BY id ASC")->fetchAll();
+$uidAdv = (int)($_SESSION['admin_id'] ?? 0);
+$esSuperAdminAdv = ((int)($_SESSION['rol_id'] ?? 0) === 1 || strcasecmp($_SESSION['rol_nombre'] ?? '', 'SuperAdmin') === 0);
+$tiposPermitidosAdv = function_exists('obtenerTiposPersonalPermitidos') ? obtenerTiposPersonalPermitidos($pdo, $uidAdv, 'LEER') : [];
+
+if ($esSuperAdminAdv || empty($tiposPermitidosAdv)) {
+    $busqTiposPersonal = $pdo->query("SELECT id, nombre FROM cat_tipos_personal ORDER BY id ASC")->fetchAll();
+} else {
+    $phT = implode(',', array_fill(0, count($tiposPermitidosAdv), '?'));
+    $stT = $pdo->prepare("SELECT id, nombre FROM cat_tipos_personal WHERE id IN ($phT) ORDER BY id ASC");
+    $stT->execute($tiposPermitidosAdv);
+    $busqTiposPersonal = $stT->fetchAll();
+}
+
 $busqTiposDoc = $pdo->query("SELECT id, clave, nombre FROM cat_tipos_documentos ORDER BY clave ASC")->fetchAll();
+$puedeVerDocsAdv = function_exists('tienePermisoVista') ? tienePermisoVista($pdo, $uidAdv, '/Pages/documentos.php', 'LEER') : false;
+$puedeVerAsistAdv = function_exists('tienePermisoVista') ? tienePermisoVista($pdo, $uidAdv, '/Pages/asistencias.php', 'LEER') : false;
+$puedeVerCalAdv = function_exists('tienePermisoVista') ? tienePermisoVista($pdo, $uidAdv, '/Pages/calendario.php', 'LEER') : false;
+$puedeVerCronoAdv = function_exists('tienePermisoVista') ? tienePermisoVista($pdo, $uidAdv, '/Pages/cronograma.php', 'LEER') : false;
 
 // =========================================================================
 // FUNCIÓN IMPORTABLE / REUTILIZABLE: SELECTOR AVANZADO DE TRABAJADORES
 // =========================================================================
-
 if (!function_exists('renderBuscadorTrabajador')) {
     function renderBuscadorTrabajador($inputId, $inputName = 'personal_id', $placeholder = 'Cédula, nombre, apellido o cargo...', $soloActivos = false) {
         global $busqTiposPersonal;
@@ -21,7 +35,7 @@ if (!function_exists('renderBuscadorTrabajador')) {
                     <select class="form-select form-select-sm bg-body wb-filtro-tipo" title="Filtrar categoría">
                         <option value="0">Todos</option>
                         <?php foreach ($busqTiposPersonal as $tp): ?>
-                            <option value="<?= $tp['id'] ?>"><?= htmlspecialchars($tp['nombre']) ?></option>
+                            <option value="<?= (int)$tp['id'] ?>"><?= htmlspecialchars($tp['nombre']) ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
@@ -75,11 +89,21 @@ if (!function_exists('renderBuscadorTrabajador')) {
                             <div class="col-md-3">
                                 <select id="advSearchTabla" class="form-select form-select-lg border-primary-subtle fw-bold" onchange="cambiarFiltrosTablaAvanzada()">
                                     <option value="todos">🌐 Todas las Tablas</option>
+                                    <?php if ($esSuperAdminAdv || !empty($tiposPermitidosAdv)): ?>
                                     <option value="personal">👥 Personal / Trabajadores</option>
+                                    <?php endif; ?>
+                                    <?php if ($puedeVerDocsAdv): ?>
                                     <option value="documentos">📁 Documentos / Archivos</option>
+                                    <?php endif; ?>
+                                    <?php if ($puedeVerAsistAdv): ?>
                                     <option value="asistencias">📋 Control de Asistencias</option>
+                                    <?php endif; ?>
+                                    <?php if ($puedeVerCalAdv): ?>
                                     <option value="horarios">🗓️ Calendario Laboral</option>
+                                    <?php endif; ?>
+                                    <?php if ($puedeVerCronoAdv): ?>
                                     <option value="cronograma">📌 Cronograma de Eventos</option>
+                                    <?php endif; ?>
                                 </select>
                             </div>
                             <div class="col-md-2">
@@ -96,9 +120,9 @@ if (!function_exists('renderBuscadorTrabajador')) {
                                 <div class="col-md-4">
                                     <label class="small fw-bold text-muted">Tipo de Personal:</label>
                                     <select id="fil_p_tipo" class="form-select form-select-sm adv-auto-trigger">
-                                        <option value="0">Todos los tipos</option>
+                                        <option value="0">Todos los tipos permitidos</option>
                                         <?php foreach ($busqTiposPersonal as $tp): ?>
-                                            <option value="<?= $tp['id'] ?>"><?= htmlspecialchars($tp['nombre']) ?></option>
+                                            <option value="<?= (int)$tp['id'] ?>"><?= htmlspecialchars($tp['nombre']) ?></option>
                                         <?php endforeach; ?>
                                     </select>
                                 </div>
@@ -122,7 +146,7 @@ if (!function_exists('renderBuscadorTrabajador')) {
                                     <select id="fil_d_tipo" class="form-select form-select-sm adv-auto-trigger">
                                         <option value="0">Cualquier tipo</option>
                                         <?php foreach ($busqTiposDoc as $td): ?>
-                                            <option value="<?= $td['id'] ?>"><?= $td['clave'] ?> - <?= htmlspecialchars($td['nombre']) ?></option>
+                                            <option value="<?= (int)$td['id'] ?>"><?= htmlspecialchars($td['clave']) ?> - <?= htmlspecialchars($td['nombre']) ?></option>
                                         <?php endforeach; ?>
                                     </select>
                                 </div>
@@ -131,8 +155,12 @@ if (!function_exists('renderBuscadorTrabajador')) {
                                     <select id="fil_d_entidad" class="form-select form-select-sm adv-auto-trigger">
                                         <option value="">Cualquier entidad</option>
                                         <option value="institucional">🏛️ Institucional / Libre</option>
+                                        <?php if ($esSuperAdminAdv || !empty($tiposPermitidosAdv)): ?>
                                         <option value="personal">👤 Expedientes de Personal</option>
+                                        <?php endif; ?>
+                                        <?php if ($puedeVerCronoAdv): ?>
                                         <option value="cronograma_eventos">📅 Eventos / Cronograma</option>
+                                        <?php endif; ?>
                                     </select>
                                 </div>
                             </div>
@@ -195,7 +223,7 @@ if (!function_exists('renderBuscadorTrabajador')) {
                 <div id="advSearchResultados">
                     <div class="text-center text-muted py-5">
                         <i class="bi bi-compass fs-1 opacity-25 d-block mb-2"></i>
-                        <p class="mb-0">Escribe cualquier palabra clave, cédula o aplica un filtro para explorar todas las tablas del sistema.</p>
+                        <p class="mb-0">Escribe cualquier palabra clave, cédula o aplica un filtro para explorar todas las secciones autorizadas.</p>
                     </div>
                 </div>
 
@@ -206,11 +234,9 @@ if (!function_exists('renderBuscadorTrabajador')) {
 
 <script>
 document.addEventListener("DOMContentLoaded", () => {
-    // Mover el modal al <body> para evitar problemas de z-index con la navbar
     const modalAdv = document.getElementById('modalBusquedaAvanzada');
     if (modalAdv) document.body.appendChild(modalAdv);
 
-    // Listeners para el buscador rápido en la Navbar
     const navInput = document.getElementById('navSearchInput');
     const navDrop = document.getElementById('navSearchDropdown');
     let navTimer = null;
@@ -241,7 +267,6 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
-    // Listeners del Modal de Búsqueda Avanzada
     let advTimer = null;
     document.getElementById('advSearchQuery')?.addEventListener('input', () => {
         clearTimeout(advTimer);
@@ -251,7 +276,6 @@ document.addEventListener("DOMContentLoaded", () => {
         el.addEventListener('change', ejecutarBusquedaAvanzada);
     });
 
-    // Inicializar todos los widgets importables de trabajador en la página
     inicializarWidgetsTrabajador();
 });
 
@@ -260,9 +284,6 @@ function escHtml(str) {
     return String(str).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 }
 
-// =========================================================================
-// 1. BÚSQUEDA RÁPIDA EN NAVBAR
-// =========================================================================
 async function buscarEnNavbar(q) {
     const navDrop = document.getElementById('navSearchDropdown');
     navDrop.classList.remove('d-none');
@@ -277,7 +298,7 @@ async function buscarEnNavbar(q) {
         let html = '';
         let total = 0;
 
-        if (r.personal.length) {
+        if (r.personal && r.personal.length) {
             total += r.personal.length;
             html += `<div class="px-3 py-1 bg-body-tertiary small fw-bold text-primary border-bottom">👥 Personal (${r.personal.length})</div>`;
             r.personal.forEach(p => {
@@ -289,7 +310,7 @@ async function buscarEnNavbar(q) {
                 </a>`;
             });
         }
-        if (r.documentos.length) {
+        if (r.documentos && r.documentos.length) {
             total += r.documentos.length;
             html += `<div class="px-3 py-1 bg-body-tertiary small fw-bold text-warning-emphasis border-bottom">📁 Archivos (${r.documentos.length})</div>`;
             r.documentos.forEach(d => {
@@ -301,7 +322,7 @@ async function buscarEnNavbar(q) {
                 </a>`;
             });
         }
-        if (r.asistencias.length) {
+        if (r.asistencias && r.asistencias.length) {
             total += r.asistencias.length;
             html += `<div class="px-3 py-1 bg-body-tertiary small fw-bold text-success border-bottom">📋 Asistencias (${r.asistencias.length})</div>`;
             r.asistencias.forEach(a => {
@@ -313,7 +334,7 @@ async function buscarEnNavbar(q) {
                 </a>`;
             });
         }
-        if (r.horarios.length) {
+        if (r.horarios && r.horarios.length) {
             total += r.horarios.length;
             html += `<div class="px-3 py-1 bg-body-tertiary small fw-bold text-info border-bottom">🗓️ Horarios (${r.horarios.length})</div>`;
             r.horarios.forEach(h => {
@@ -323,7 +344,7 @@ async function buscarEnNavbar(q) {
                 </a>`;
             });
         }
-        if (r.cronograma.length) {
+        if (r.cronograma && r.cronograma.length) {
             total += r.cronograma.length;
             html += `<div class="px-3 py-1 bg-body-tertiary small fw-bold text-danger border-bottom">📌 Cronograma (${r.cronograma.length})</div>`;
             r.cronograma.forEach(c => {
@@ -351,9 +372,6 @@ async function buscarEnNavbar(q) {
     }
 }
 
-// =========================================================================
-// 2. MODAL DE BÚSQUEDA AVANZADA CON FILTROS POR TABLA
-// =========================================================================
 function abrirModalBusquedaAvanzada(textoInicial = null) {
     document.getElementById('navSearchDropdown')?.classList.add('d-none');
     const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('modalBusquedaAvanzada'));
@@ -406,8 +424,7 @@ async function ejecutarBusquedaAvanzada() {
         const r = data.resultados;
         let html = '';
 
-        // 1. PERSONAL
-        if (r.personal.length) {
+        if (r.personal && r.personal.length) {
             html += `<h6 class="fw-bold text-primary mt-2 mb-2"><i class="bi bi-people-fill me-1"></i> Personal (${r.personal.length})</h6>
             <div class="list-group shadow-sm mb-3">`;
             r.personal.forEach(p => {
@@ -422,8 +439,7 @@ async function ejecutarBusquedaAvanzada() {
             html += '</div>';
         }
 
-        // 2. DOCUMENTOS
-        if (r.documentos.length) {
+        if (r.documentos && r.documentos.length) {
             html += `<h6 class="fw-bold text-warning-emphasis mt-2 mb-2"><i class="bi bi-folder2-open me-1"></i> Documentos / Archivos (${r.documentos.length})</h6>
             <div class="list-group shadow-sm mb-3">`;
             r.documentos.forEach(d => {
@@ -442,8 +458,7 @@ async function ejecutarBusquedaAvanzada() {
             html += '</div>';
         }
 
-        // 3. ASISTENCIAS
-        if (r.asistencias.length) {
+        if (r.asistencias && r.asistencias.length) {
             html += `<h6 class="fw-bold text-success mt-2 mb-2"><i class="bi bi-person-check-fill me-1"></i> Asistencias (${r.asistencias.length})</h6>
             <div class="list-group shadow-sm mb-3">`;
             r.asistencias.forEach(a => {
@@ -458,8 +473,7 @@ async function ejecutarBusquedaAvanzada() {
             html += '</div>';
         }
 
-        // 4. HORARIOS
-        if (r.horarios.length) {
+        if (r.horarios && r.horarios.length) {
             html += `<h6 class="fw-bold text-info mt-2 mb-2"><i class="bi bi-calendar-week me-1"></i> Calendario Laboral (${r.horarios.length})</h6>
             <div class="list-group shadow-sm mb-3">`;
             r.horarios.forEach(h => {
@@ -474,8 +488,7 @@ async function ejecutarBusquedaAvanzada() {
             html += '</div>';
         }
 
-        // 5. CRONOGRAMA
-        if (r.cronograma.length) {
+        if (r.cronograma && r.cronograma.length) {
             html += `<h6 class="fw-bold text-danger mt-2 mb-2"><i class="bi bi-calendar2-event me-1"></i> Cronograma de Eventos (${r.cronograma.length})</h6>
             <div class="list-group shadow-sm mb-3">`;
             r.cronograma.forEach(c => {
@@ -504,9 +517,6 @@ async function ejecutarBusquedaAvanzada() {
     }
 }
 
-// =========================================================================
-// 3. LÓGICA DEL WIDGET IMPORTABLE DE TRABAJADORES (renderBuscadorTrabajador)
-// =========================================================================
 function inicializarWidgetsTrabajador() {
     document.querySelectorAll('.widget-buscador-personal').forEach(widget => {
         if (widget.dataset.init === '1') return;

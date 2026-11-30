@@ -8,17 +8,15 @@ $rolUsuario    = $_SESSION['rol_nombre'] ?? '';
 // =========================================================================
 // EXTRACCIÓN DINÁMICA DE ESTADÍSTICAS REALES DESDE LA BASE DE DATOS
 // =========================================================================
-$dbDocentes   = 0;
-$dbAdmins     = 0;
-$dbObreros    = 0;
-$dbTotal      = 0;
-$dbDocs       = 0;
-$dbCargos     = 0;
-$dbAsistHoy   = 0;
-$dbEventos    = 0;
+$dbDocentes = 0;
+$dbAdmins   = 0;
+$dbObreros  = 0;
+$dbTotal    = 0;
+$dbDocs     = 0;
+$dbCargos   = 0;
+$dbEventos  = 0;
 
 try {
-    // 1. Conteo de personal activo por categoría directamente en BD
     $stmtC = $pdo->query("
         SELECT t.id, COUNT(DISTINCT p.id) AS total
         FROM cat_tipos_personal t
@@ -34,24 +32,20 @@ try {
     }
     $dbTotal = $dbDocentes + $dbAdmins + $dbObreros;
 
-    // 2. Total de documentos en repositorio y cátedras
-    $dbDocs   = (int)$pdo->query("SELECT COUNT(*) FROM documentos")->fetchColumn();
-    $dbCargos = (int)$pdo->query("SELECT COUNT(*) FROM cat_cargos_areas")->fetchColumn();
-
-    // 3. Asistencias registradas hoy y eventos del cronograma
-    $dbAsistHoy = (int)$pdo->query("SELECT COUNT(*) FROM asistencias WHERE fecha = CURDATE() AND estado_asistencia = 'Presente'")->fetchColumn();
-    $dbEventos  = (int)$pdo->query("SELECT COUNT(*) FROM cronograma_eventos WHERE fecha >= CURDATE()")->fetchColumn();
+    $dbDocs    = (int)$pdo->query("SELECT COUNT(*) FROM documentos")->fetchColumn();
+    $dbCargos  = (int)$pdo->query("SELECT COUNT(*) FROM cat_cargos_areas")->fetchColumn();
+    $dbEventos = (int)$pdo->query("SELECT COUNT(*) FROM cronograma_eventos WHERE fecha >= CURDATE()")->fetchColumn();
 
 } catch (Exception $e) {
-    // Fallback seguro si las tablas estuvieran en proceso de migración
-    $dbDocentes = 44; $dbAdmins = 13; $dbObreros = 33; $dbTotal = 90;
+    $dbDocentes = 0; $dbAdmins = 0; $dbObreros = 0; $dbTotal = 0;
 }
 
-// Cálculo porcentual dinámico
 $calcBase = max($dbTotal, 1);
 $pctDoc = round(($dbDocentes / $calcBase) * 100, 1);
 $pctAdm = round(($dbAdmins   / $calcBase) * 100, 1);
 $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
+
+$vEstilosCss = @filemtime(__DIR__ . '/CSS/estilos.css') ?: 1;
 ?>
 <!DOCTYPE html>
 <html lang="es">
@@ -70,7 +64,7 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
     <!-- Bootstrap 5 Local + Iconos + CSS del Proyecto (100% Offline) -->
     <link href="CSS/bootstrap-5.3.8-dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="CSS/bootstrap-5.3.8-dist/css/bootstrap-icons/font/bootstrap-icons.css" rel="stylesheet">
-    <link href="CSS/estilos.css?v=<?= time() ?>" rel="stylesheet">
+    <link href="CSS/estilos.css?v=<?= $vEstilosCss ?>" rel="stylesheet">
 
     <style>
         html {
@@ -213,7 +207,7 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
     </nav>
 
     <!-- HERO PRINCIPAL -->
-    <header id="inicio" class="portal-hero py-5 py-lg-6 section-anchor">
+    <header id="inicio" class="portal-hero py-5 section-anchor">
         <div class="container py-4 py-lg-5">
             <div class="row align-items-center g-5">
                 <div class="col-lg-7 text-center text-lg-start">
@@ -303,25 +297,19 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
     <section class="py-4 bg-body-tertiary border-bottom">
         <div class="container">
             <div class="row g-3 text-center">
-                <div class="col-6 col-md-3">
+                <div class="col-6 col-md-4">
                     <div class="stat-card-portal">
                         <div class="text-primary fs-3 fw-black mb-1"><i class="bi bi-people-fill me-1"></i> <?= $dbTotal ?></div>
                         <div class="small fw-bold text-muted text-uppercase">Personal Activo en BD</div>
                     </div>
                 </div>
-                <div class="col-6 col-md-3">
+                <div class="col-6 col-md-4">
                     <div class="stat-card-portal">
                         <div class="text-success fs-3 fw-black mb-1"><i class="bi bi-tags-fill me-1"></i> <?= $dbCargos ?></div>
                         <div class="small fw-bold text-muted text-uppercase">Cátedras y Funciones</div>
                     </div>
                 </div>
-                <div class="col-6 col-md-3">
-                    <div class="stat-card-portal">
-                        <div class="text-info fs-3 fw-black mb-1"><i class="bi bi-folder2-open me-1"></i> <?= $dbDocs ?></div>
-                        <div class="small fw-bold text-muted text-uppercase">Expedientes Digitales</div>
-                    </div>
-                </div>
-                <div class="col-6 col-md-3">
+                <div class="col-12 col-md-4">
                     <div class="stat-card-portal">
                         <div class="text-warning-emphasis fs-3 fw-black mb-1"><i class="bi bi-calendar-event me-1"></i> <?= $dbEventos ?></div>
                         <div class="small fw-bold text-muted text-uppercase">Eventos Agendados</div>
@@ -331,7 +319,7 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
         </div>
     </section>
 
-    <!-- SECCIÓN 1: ¿QUIÉNES SOMOS? (IDENTIDAD Y COORDENADAS SATELITALES) -->
+    <!-- SECCIÓN 1: ¿QUIÉNES SOMOS? -->
     <section id="identidad" class="py-5 section-anchor">
         <div class="container py-3">
             <div class="text-center mb-5">
@@ -421,7 +409,7 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
         </div>
     </section>
 
-    <!-- SECCIÓN 2: RESEÑA HISTÓRICA COMPLETA (CRONOLOGÍA 1971 - 2026) -->
+    <!-- SECCIÓN 2: RESEÑA HISTÓRICA COMPLETA -->
     <section id="historia" class="py-5 bg-body-tertiary section-anchor border-top border-bottom">
         <div class="container py-3">
             <div class="text-center mb-5">
@@ -437,7 +425,6 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
             <div class="row justify-content-center">
                 <div class="col-lg-10">
                     <div class="timeline-historic">
-                        
                         <div class="timeline-historic-item">
                             <span class="badge bg-primary px-3 py-1 mb-2">1971 · Fundación en Maracaibo</span>
                             <h5 class="fw-bold mb-1">Inicios como Ciclo Básico Común</h5>
@@ -466,7 +453,7 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
                             <span class="badge bg-primary px-3 py-1 mb-2">Sede Propia en Sierra Maestra</span>
                             <h5 class="fw-bold mb-1">Establecimiento en el Municipio San Francisco</h5>
                             <p class="small text-muted mb-0">
-                                Con sede propia definitiva, el plantel es trasladado al sector Sierra Maestra (Avenida 115 con Calle 7 y 8, Parroquia Francisco Ochoa). Comenzó operando como Escuela Básica en horario matutino de 7:00 am a 1:00 pm, con la Profesora Gladys Parra como Directora y el Profesor Freddy Anato como Subdirector (quien más tarde pasaría a la Dirección, acompañado por los profesores Freddy Gibson y Humberto Perozo en las subdirecciones).
+                                Con sede propia definitiva, el plantel es trasladado al sector Sierra Maestra (Avenida 115 con Calle 7 y 8, Parroquia Francisco Ochoa). Comenzó operando como Escuela Básica en horario matutino de 7:00 am a 1:00 pm, con la Profesora Gladys Parra como Directora y el Profesor Freddy Anato como Subdirector.
                             </p>
                         </div>
 
@@ -474,7 +461,7 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
                             <span class="badge bg-primary px-3 py-1 mb-2">Evolución a Liceo y Construcción de la Biblioteca</span>
                             <h5 class="fw-bold mb-1">Apertura de Modalidades de Ciencias y Humanidades</h5>
                             <p class="small text-muted mb-0">
-                                En respuesta a las demandas pedagógicas de la comunidad, el plantel se transforma formalmente en Liceo con las especialidades de <strong>Ciencias</strong> y <strong>Humanidades</strong>. Durante este período se impulsan obras cruciales de ambientación física y se construye la Biblioteca institucional, gracias al impulso de los profesores Rafael Rico, Néstor Velázquez y Edgar Iriarte.
+                                En respuesta a las demandas pedagógicas de la comunidad, el plantel se transforma formalmente en Liceo con las especialidades de <strong>Ciencias</strong> y <strong>Humanidades</strong>. Durante este período se impulsan obras cruciales de ambientación física y se construye la Biblioteca institucional.
                             </p>
                         </div>
 
@@ -482,17 +469,16 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
                             <span class="badge bg-success px-3 py-1 mb-2">2017 - 2026 · Dirección Actual y Transformación Digital</span>
                             <h5 class="fw-bold mb-1">Gestión del Prof. Gustavo Camuña y Proyecto UNERMB</h5>
                             <p class="small text-muted mb-0">
-                                Desde el año 2017 asume la Dirección el Profesor Gustavo Camuña, liderando junto a su equipo directivo y la profesora Johanna Portillo (subdirectora académica hasta 2022) la continuidad operativa frente a los retos de la pandemia COVID-19 y la coyuntura económica. En 2026, mediante la alianza con el PNF en Informática de la UNERMB, el plantel erradica las hojas de cálculo fragmentadas para dar paso a este moderno sistema de base de datos relacional y control de gestión.
+                                Desde el año 2017 asume la Dirección el Profesor Gustavo Camuña, liderando junto a su equipo directivo y la profesora Johanna Portillo la continuidad operativa frente a los retos de la pandemia COVID-19 y la coyuntura económica. En 2026, mediante la alianza con el PNF en Informática de la UNERMB, el plantel erradica las hojas de cálculo fragmentadas para dar paso a este moderno sistema de base de datos relacional y control de gestión.
                             </p>
                         </div>
-
                     </div>
                 </div>
             </div>
         </div>
     </section>
 
-    <!-- SECCIÓN 3: NÓMINA EN VIVO Y POBLACIÓN BENEFICIADA -->
+    <!-- SECCIÓN 3: NÓMINA EN VIVO -->
     <section id="censo-nomina" class="py-5 section-anchor">
         <div class="container py-3">
             <div class="text-center mb-5">
@@ -565,7 +551,6 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
                 </div>
             </div>
 
-            <!-- CUADRO DE BENEFICIARIOS EXTRAÍDO DEL DOCUMENTO -->
             <div class="row g-3">
                 <div class="col-lg-6">
                     <div class="card border-0 shadow-sm h-100">
@@ -614,7 +599,7 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
         </div>
     </section>
 
-    <!-- SECCIÓN 4: DIAGNÓSTICO TÉCNICO Y AUDITORÍA DE HARDWARE -->
+    <!-- SECCIÓN 4: DIAGNÓSTICO TÉCNICO -->
     <section id="diagnostico-ti" class="py-5 bg-body-tertiary section-anchor border-top border-bottom">
         <div class="container py-3">
             <div class="text-center mb-5">
@@ -704,7 +689,7 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
         </div>
     </section>
 
-    <!-- SECCIÓN 5: ARQUITECTURA DE INGENIERÍA, RBAC Y NORMAS DE SEGURIDAD -->
+    <!-- SECCIÓN 5: ARQUITECTURA RBAC -->
     <section id="sistema-rrhh" class="py-5 section-anchor">
         <div class="container py-3">
             <div class="text-center mb-5">
@@ -723,7 +708,7 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
                         <div class="card-body p-3">
                             <h6 class="fw-bold text-primary mb-1"><i class="bi bi-diagram-2 me-1"></i> RBAC Jerárquico</h6>
                             <p class="small text-muted mb-0">
-                                9 tablas relacionales exclusivas para gobernar el acceso en 3 niveles (<em>Módulo → Vista → Permiso</em>), diferenciando SuperAdmin, Gestor y Operador.
+                                Tablas relacionales exclusivas para gobernar el acceso en 3 niveles (<em>Módulo → Vista → Permiso</em>), diferenciando SuperAdmin, Gestor y Operador.
                             </p>
                         </div>
                     </div>
@@ -734,7 +719,7 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
                         <div class="card-body p-3">
                             <h6 class="fw-bold text-success mb-1"><i class="bi bi-database-check me-1"></i> Normalización 3FN</h6>
                             <p class="small text-muted mb-0">
-                                Eliminación total de dependencias transitivas: catálogos geográficos, bancarios, cargos nominales, dependencias y patologías atómicas en 1FN.
+                                Eliminación total de dependencias transitivas: catálogos geográficos, bancarios, cargos nominales, dependencias, medicamentos y patologías en 3FN.
                             </p>
                         </div>
                     </div>
@@ -763,7 +748,7 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
                 </div>
             </div>
 
-            <!-- MARCO LEGAL VENEZOLANO DETALLADO -->
+            <!-- MARCO LEGAL VENEZOLANO -->
             <div class="card border-0 shadow-sm bg-body-tertiary">
                 <div class="card-body p-4">
                     <h5 class="fw-bold mb-3"><i class="bi bi-journal-bookmark-fill me-2 text-primary"></i>Basamentos Legales y Vinculación con el Plan de la Patria</h5>
@@ -782,7 +767,7 @@ $pctObr = round(($dbObreros  / $calcBase) * 100, 1);
         </div>
     </section>
 
-    <!-- SECCIÓN 6: FICHA UNIVERSITARIA UNERMB Y CRÉDITOS DEL PROYECTO -->
+    <!-- SECCIÓN 6: FICHA UNIVERSITARIA UNERMB -->
     <section id="proyecto-unermb" class="py-5 bg-body-tertiary section-anchor border-top border-bottom">
         <div class="container py-3">
             <div class="card border-0 shadow-sm border-start border-4 border-primary">
