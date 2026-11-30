@@ -47,15 +47,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 SELECT DISTINCT p.id
                 FROM personal p
                 JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-                JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
-                WHERE p.id IN ($ph) AND c.tipo_personal_id = ?
+                JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+                WHERE p.id IN ($ph) AND c.cat_tipo_personal_id = ?
             ");
             $stmtVerif->execute(array_merge($idsRaw, [$tipo_id]));
             $ids = $stmtVerif->fetchAll(PDO::FETCH_COLUMN);
 
             if (!empty($ids)) {
                 $placeholders = implode(',', array_fill(0, count($ids), '?'));
-                $pdo->prepare("DELETE FROM documentos_enlaces WHERE tabla_destino = 'personal' AND registro_id IN ($placeholders)")->execute($ids);
+                $pdo->prepare("DELETE FROM documentos_enlaces WHERE personal_id IN ($placeholders)")->execute($ids);
                 $pdo->prepare("DELETE FROM personal WHERE id IN ($placeholders)")->execute($ids);
                 registrarHistorial($pdo, 'Personal', 'ELIMINAR', "Eliminación masiva de " . count($ids) . " registros.");
             }
@@ -72,7 +72,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $nuevo_cargo = intval($_POST['nuevo_cargo_id']);
             $nuevo_tipo  = intval($_POST['nuevo_tipo_id'] ?? $tipo_id);
 
-            $stmtCargoCheck = $pdo->prepare("SELECT tipo_personal_id FROM cat_cargos_areas WHERE id = ? LIMIT 1");
+            $stmtCargoCheck = $pdo->prepare("SELECT cat_tipo_personal_id FROM cat_cargos_areas WHERE id = ? LIMIT 1");
             $stmtCargoCheck->execute([$nuevo_cargo]);
             $tipoRealCargo = $stmtCargoCheck->fetchColumn();
 
@@ -95,8 +95,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     SELECT DISTINCT p.id
                     FROM personal p
                     JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-                    JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
-                    WHERE p.id IN ($ph) AND c.tipo_personal_id = ?
+                    JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+                    WHERE p.id IN ($ph) AND c.cat_tipo_personal_id = ?
                 ");
                 $stmtVerif->execute(array_merge($idsRaw, [$tipo_id]));
                 $ids = $stmtVerif->fetchAll(PDO::FETCH_COLUMN);
@@ -104,7 +104,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!empty($ids)) {
                     $placeholders = implode(',', array_fill(0, count($ids), '?'));
                     $pdo->prepare("UPDATE personal_cargos SET estado_cargo = 'Finalizado' WHERE personal_id IN ($placeholders) AND estado_cargo = 'Vigente'")->execute($ids);
-                    $stmtNuevo = $pdo->prepare("INSERT INTO personal_cargos (personal_id, cargo_area_id, fecha_asignacion, estado_cargo) VALUES (?, ?, CURDATE(), 'Vigente')");
+                    $stmtNuevo = $pdo->prepare("INSERT INTO personal_cargos (personal_id, cat_cargo_area_id, fecha_asignacion, estado_cargo) VALUES (?, ?, CURDATE(), 'Vigente')");
                     foreach ($ids as $pidMove) $stmtNuevo->execute([$pidMove, $nuevo_cargo]);
                     registrarHistorial($pdo, 'Personal', 'ACTUALIZAR', "Trasladó " . count($ids) . " trabajador(es) al tipo de personal #$nuevo_tipo (Cargo #$nuevo_cargo).");
                 }
@@ -133,7 +133,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $cargo_area_id    = intval($_POST['cargo_area_id'] ?? 0);
             $telefono         = substr(trim($_POST['telefono'] ?? ''), 0, 255);
 
-            $chkCargo = $pdo->prepare("SELECT id FROM cat_cargos_areas WHERE id = ? AND tipo_personal_id = ? LIMIT 1");
+            $chkCargo = $pdo->prepare("SELECT id FROM cat_cargos_areas WHERE id = ? AND cat_tipo_personal_id = ? LIMIT 1");
             $chkCargo->execute([$cargo_area_id, $tipo_id]);
 
             if ($cedula === '' || $nombres === '' || $apellidos === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $fecha_ingreso) || !$chkCargo->fetchColumn()) {
@@ -147,7 +147,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt->execute([$cedula, $nombres, $apellidos, $fecha_nacimiento, $fecha_ingreso, $estado_laboral]);
                 $personal_id = (int)$pdo->lastInsertId();
 
-                $pdo->prepare("INSERT INTO personal_cargos (personal_id, cargo_area_id, fecha_asignacion, estado_cargo) VALUES (?, ?, ?, 'Vigente')")
+                $pdo->prepare("INSERT INTO personal_cargos (personal_id, cat_cargo_area_id, fecha_asignacion, estado_cargo) VALUES (?, ?, ?, 'Vigente')")
                     ->execute([$personal_id, $cargo_area_id, $fecha_ingreso]);
                 if ($telefono !== '') {
                     $pdo->prepare("INSERT INTO personal_contactos (personal_id, tipo_contacto, valor) VALUES (?, 'Teléfono Personal', ?)")
@@ -162,8 +162,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     SELECT p.id
                     FROM personal p
                     JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-                    JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
-                    WHERE p.id = ? AND c.tipo_personal_id = ?
+                    JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+                    WHERE p.id = ? AND c.cat_tipo_personal_id = ?
                     LIMIT 1
                 ");
                 $chkPertenece->execute([$personal_id, $tipo_id]);
@@ -175,13 +175,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->prepare("UPDATE personal SET cedula=?, nombres=?, apellidos=?, fecha_nacimiento=?, fecha_ingreso=?, estado_laboral=? WHERE id=?")
                     ->execute([$cedula, $nombres, $apellidos, $fecha_nacimiento, $fecha_ingreso, $estado_laboral, $personal_id]);
 
-                $stmtUpdCargo = $pdo->prepare("UPDATE personal_cargos SET cargo_area_id=? WHERE personal_id=? AND estado_cargo='Vigente'");
+                $stmtUpdCargo = $pdo->prepare("UPDATE personal_cargos SET cat_cargo_area_id=? WHERE personal_id=? AND estado_cargo='Vigente'");
                 $stmtUpdCargo->execute([$cargo_area_id, $personal_id]);
                 if ($stmtUpdCargo->rowCount() === 0) {
                     $chkSame = $pdo->prepare("SELECT id FROM personal_cargos WHERE personal_id=? AND estado_cargo='Vigente' LIMIT 1");
                     $chkSame->execute([$personal_id]);
                     if (!$chkSame->fetchColumn()) {
-                        $pdo->prepare("INSERT INTO personal_cargos (personal_id, cargo_area_id, fecha_asignacion, estado_cargo) VALUES (?, ?, ?, 'Vigente')")
+                        $pdo->prepare("INSERT INTO personal_cargos (personal_id, cat_cargo_area_id, fecha_asignacion, estado_cargo) VALUES (?, ?, ?, 'Vigente')")
                             ->execute([$personal_id, $cargo_area_id, $fecha_ingreso]);
                     }
                 }
@@ -222,17 +222,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmtExtra = $pdo->prepare("
                 INSERT INTO personal_datos_adicionales (
                     personal_id, estado_civil, cantidad_hijos, nivel_academico, tipo_sangre,
-                    talla_camisa, talla_pantalon, talla_calzado, banco_id, cuenta_bancaria, etnia,
-                    fecha_ingreso_mppe, dependencia_id, turno, cargo_nominal_id, horas_laborales,
-                    parroquia_id, centro_votacion
+                    talla_camisa, talla_pantalon, talla_calzado, cat_banco_id, cuenta_bancaria, etnia,
+                    fecha_ingreso_mppe, cat_dependencia_id, turno, cat_cargo_nominal_id, horas_laborales,
+                    cat_parroquia_id, centro_votacion
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                     estado_civil=VALUES(estado_civil), cantidad_hijos=VALUES(cantidad_hijos), nivel_academico=VALUES(nivel_academico),
                     tipo_sangre=VALUES(tipo_sangre), talla_camisa=VALUES(talla_camisa), talla_pantalon=VALUES(talla_pantalon),
-                    talla_calzado=VALUES(talla_calzado), banco_id=VALUES(banco_id), cuenta_bancaria=VALUES(cuenta_bancaria),
-                    etnia=VALUES(etnia), fecha_ingreso_mppe=VALUES(fecha_ingreso_mppe), dependencia_id=VALUES(dependencia_id),
-                    turno=VALUES(turno), cargo_nominal_id=VALUES(cargo_nominal_id), horas_laborales=VALUES(horas_laborales),
-                    parroquia_id=VALUES(parroquia_id), centro_votacion=VALUES(centro_votacion)
+                    talla_calzado=VALUES(talla_calzado), cat_banco_id=VALUES(cat_banco_id), cuenta_bancaria=VALUES(cuenta_bancaria),
+                    etnia=VALUES(etnia), fecha_ingreso_mppe=VALUES(fecha_ingreso_mppe), cat_dependencia_id=VALUES(cat_dependencia_id),
+                    turno=VALUES(turno), cat_cargo_nominal_id=VALUES(cat_cargo_nominal_id), horas_laborales=VALUES(horas_laborales),
+                    cat_parroquia_id=VALUES(cat_parroquia_id), centro_votacion=VALUES(centro_votacion)
             ");
             $stmtExtra->execute([
                 $personal_id, $estado_civil, $cant_hijos,
@@ -253,7 +253,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // 3. Salud y patologías atómicas (1FN)
             sincronizarPatologiasPersonal($pdo, $personal_id, $_POST['patologias'] ?? '', $_POST['alergias_medicas'] ?? '', $_POST['condiciones_especiales'] ?? '', $_POST['medicamentos_permanentes'] ?? '');
 
-            // 4. Sincronizar vínculos de documentos existentes validados
+            // 4. Sincronizar vínculos de documentos existentes (Arco Exclusivo)
             $selRaw = array_unique(array_filter(array_map('intval', $_POST['vincular_documentos_existentes'] ?? []), fn($v) => $v > 0));
             $seleccionados = [];
             if (!empty($selRaw)) {
@@ -263,25 +263,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $seleccionados = array_map('intval', $stDocsValid->fetchAll(PDO::FETCH_COLUMN));
             }
 
-            $stmtActuales = $pdo->prepare("SELECT documento_id FROM documentos_enlaces WHERE tabla_destino = 'personal' AND registro_id = ?");
+            $stmtActuales = $pdo->prepare("SELECT documento_id FROM documentos_enlaces WHERE personal_id = ?");
             $stmtActuales->execute([$personal_id]);
             $actuales = array_map('intval', $stmtActuales->fetchAll(PDO::FETCH_COLUMN));
 
             $paraDesvincular = array_diff($actuales, $seleccionados);
             if (!empty($paraDesvincular)) {
                 $ph = implode(',', array_fill(0, count($paraDesvincular), '?'));
-                $pdo->prepare("DELETE FROM documentos_enlaces WHERE tabla_destino = 'personal' AND registro_id = ? AND documento_id IN ($ph)")
+                $pdo->prepare("DELETE FROM documentos_enlaces WHERE personal_id = ? AND documento_id IN ($ph)")
                     ->execute(array_merge([$personal_id], $paraDesvincular));
             }
             $paraVincular = array_diff($seleccionados, $actuales);
             if (!empty($paraVincular)) {
-                $stmtLink = $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, tabla_destino, registro_id, notas) VALUES (?, 'personal', ?, 'Vinculado desde ficha de personal')");
+                $stmtLink = $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, personal_id, es_institucional, notas) VALUES (?, ?, 0, 'Vinculado desde ficha de personal')");
                 foreach ($paraVincular as $docVincId) $stmtLink->execute([$docVincId, $personal_id]);
             }
 
-            // 5. Subir nuevos archivos al Archivo Digital (CON LIMPIEZA ATÓMICA EN CASO DE ROLLBACK)
+            // 5. Subir y cifrar nuevos archivos al Archivo Digital
             if (isset($_FILES['archivo_expediente']) && is_array($_FILES['archivo_expediente']['name'])) {
-                $directorio = '../documentos/';
+                $directorio = dirname(__DIR__) . '/documentos/';
                 asegurarDirectorioDocumentos($directorio);
                 $cedula_limpia = preg_replace('/[^0-9]/', '', $cedula) ?: '0';
 
@@ -313,7 +313,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $stmtT->execute([$tipo_clave]);
                     $tipoDocId = $stmtT->fetchColumn() ?: 7;
 
-                    $stmtS = $pdo->prepare("SELECT COUNT(*) FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id WHERE de.tabla_destino = 'personal' AND de.registro_id = ? AND d.tipo_documento_id = ?");
+                    $stmtS = $pdo->prepare("SELECT COUNT(*) FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id WHERE de.personal_id = ? AND d.cat_tipo_documento_id = ?");
                     $stmtS->execute([$personal_id, $tipoDocId]);
                     $secuencia = intval($stmtS->fetchColumn()) + 1;
 
@@ -325,17 +325,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
 
                     $rutaFinal = $directorio . $nombre_codigo;
+                    $rutaRelativaBD = '../documentos/' . $nombre_codigo;
                     if (move_uploaded_file($tmpName, $rutaFinal)) {
                         encriptarArchivoLocal($rutaFinal);
                         $archivosMovidos[] = $rutaFinal;
-                        $pdo->prepare("INSERT INTO documentos (tipo_documento_id, codigo_archivo, nombre_original, ruta_archivo, mime_type, tamano_bytes, hash_verificacion) VALUES (?, ?, ?, ?, ?, ?, ?)")
-                            ->execute([$tipoDocId, $nombre_codigo, $nombreLimpio, $rutaFinal, $mime, $tamano, $hash]);
+
+                        $pdo->prepare("INSERT INTO documentos (cat_tipo_documento_id, codigo_archivo, nombre_original, ruta_archivo, mime_type, tamano_bytes, hash_verificacion) VALUES (?, ?, ?, ?, ?, ?, ?)")
+                            ->execute([$tipoDocId, $nombre_codigo, $nombreLimpio, $rutaRelativaBD, $mime, $tamano, $hash]);
                         $nuevoDocId = $pdo->lastInsertId();
 
-                        $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, tabla_destino, registro_id, notas) VALUES (?, 'personal', ?, 'Subido desde ficha de personal')")
+                        $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, personal_id, es_institucional, notas) VALUES (?, ?, 0, 'Subido desde ficha de personal')")
                             ->execute([$nuevoDocId, $personal_id]);
 
-                        registrarHistorial($pdo, 'Documentos', 'CREAR', "Subió archivo $nombre_codigo al expediente #$personal_id.", $nuevoDocId);
+                        registrarHistorial($pdo, 'Documentos', 'CREAR', "Subió y cifró archivo $nombre_codigo al expediente #$personal_id.", $nuevoDocId);
                     }
                 }
             }
@@ -353,13 +355,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 SELECT p.id
                 FROM personal p
                 JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-                JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
-                WHERE p.id = ? AND c.tipo_personal_id = ?
+                JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+                WHERE p.id = ? AND c.cat_tipo_personal_id = ?
                 LIMIT 1
             ");
             $chkPertenece->execute([$id, $tipo_id]);
             if ($chkPertenece->fetchColumn()) {
-                $pdo->prepare("DELETE FROM documentos_enlaces WHERE tabla_destino = 'personal' AND registro_id = ?")->execute([$id]);
+                $pdo->prepare("DELETE FROM documentos_enlaces WHERE personal_id = ?")->execute([$id]);
                 $pdo->prepare("DELETE FROM personal WHERE id=?")->execute([$id]);
                 registrarHistorial($pdo, 'Personal', 'ELIMINAR', "Eliminó registro de personal individual.", $id);
             }
@@ -393,9 +395,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// ==========================================
-// 3. CONSULTAS DE VISTA (3FN)
-// ==========================================
+// =========================================================================
+// 3. CONSULTAS DE VISTA (3FN + FK [tabla]_id + ARCO EXCLUSIVO)
+// =========================================================================
 $filtro_cargo = isset($_GET['cargo']) ? intval($_GET['cargo']) : null;
 
 $titulos = [
@@ -409,7 +411,7 @@ $sql = "
     SELECT p.*, 
            TIMESTAMPDIFF(YEAR, p.fecha_nacimiento, CURDATE()) as edad,
            TIMESTAMPDIFF(YEAR, pda.fecha_ingreso_mppe, CURDATE()) as anios_servicio,
-           pc.cargo_area_id, c.nombre as cargo_nombre, c.descripcion as cargo_descripcion,
+           pc.cat_cargo_area_id, pc.cat_cargo_area_id as cargo_area_id, c.nombre as cargo_nombre, c.descripcion as cargo_descripcion,
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Teléfono Personal' LIMIT 1) as telefono,
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Email' LIMIT 1) as correo_electronico,
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto IN ('Dirección Habitación', 'Dirección') LIMIT 1) as direccion_habitacion,
@@ -417,26 +419,26 @@ $sql = "
            cd.nombre as dependencia, cd.codigo as codigo_dependencia,
            ccn.denominacion as cargo_nominal, ccn.codigo as codigo_cargo,
            cm.nombre as municipio, cp.nombre as parroquia,
-           (SELECT GROUP_CONCAT(cp_pat.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_pat ON psp.patologia_id = cp_pat.id WHERE psp.personal_id = p.id AND cp_pat.tipo = 'Enfermedad Crónica') as patologias,
-           (SELECT GROUP_CONCAT(cp_ale.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_ale ON psp.patologia_id = cp_ale.id WHERE psp.personal_id = p.id AND cp_ale.tipo = 'Alergia') as alergias_medicas,
-           (SELECT GROUP_CONCAT(cp_con.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_con ON psp.patologia_id = cp_con.id WHERE psp.personal_id = p.id AND cp_con.tipo = 'Condición Especial') as condiciones_especiales,
+           (SELECT GROUP_CONCAT(cp_pat.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_pat ON psp.cat_patologia_id = cp_pat.id WHERE psp.personal_id = p.id AND cp_pat.tipo = 'Enfermedad Crónica') as patologias,
+           (SELECT GROUP_CONCAT(cp_ale.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_ale ON psp.cat_patologia_id = cp_ale.id WHERE psp.personal_id = p.id AND cp_ale.tipo = 'Alergia') as alergias_medicas,
+           (SELECT GROUP_CONCAT(cp_con.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_con ON psp.cat_patologia_id = cp_con.id WHERE psp.personal_id = p.id AND cp_con.tipo = 'Condición Especial') as condiciones_especiales,
            (SELECT GROUP_CONCAT(DISTINCT NULLIF(psp.medicamento_permanente, '') SEPARATOR ', ') FROM personal_salud_patologias psp WHERE psp.personal_id = p.id) as medicamentos_permanentes,
-           (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto_carnet_id,
-           (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id AND td.clave = 'CED' ORDER BY d.id DESC LIMIT 1) as foto_cedula_id,
-           (SELECT GROUP_CONCAT(CONCAT(td.clave, '::', d.codigo_archivo, '::', d.id, '::', d.nombre_original) SEPARATOR '||') FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id) as galeria_archivos,
-           (SELECT GROUP_CONCAT(de.documento_id) FROM documentos_enlaces de WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id) as documentos_vinculados_ids,
+           (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id WHERE de.personal_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto_carnet_id,
+           (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id WHERE de.personal_id = p.id AND td.clave = 'CED' ORDER BY d.id DESC LIMIT 1) as foto_cedula_id,
+           (SELECT GROUP_CONCAT(CONCAT(td.clave, '::', d.codigo_archivo, '::', d.id, '::', d.nombre_original) SEPARATOR '||') FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id WHERE de.personal_id = p.id) as galeria_archivos,
+           (SELECT GROUP_CONCAT(de.documento_id) FROM documentos_enlaces de WHERE de.personal_id = p.id) as documentos_vinculados_ids,
            pda.*,
            p.id
     FROM personal p 
     INNER JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-    INNER JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id 
+    INNER JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id 
     LEFT JOIN personal_datos_adicionales pda ON p.id = pda.personal_id
-    LEFT JOIN cat_bancos cb ON pda.banco_id = cb.id
-    LEFT JOIN cat_dependencias cd ON pda.dependencia_id = cd.id
-    LEFT JOIN cat_cargos_nominales ccn ON pda.cargo_nominal_id = ccn.id
-    LEFT JOIN cat_parroquias cp ON pda.parroquia_id = cp.id
-    LEFT JOIN cat_municipios cm ON cp.municipio_id = cm.id
-    WHERE c.tipo_personal_id = :tipo 
+    LEFT JOIN cat_bancos cb ON pda.cat_banco_id = cb.id
+    LEFT JOIN cat_dependencias cd ON pda.cat_dependencia_id = cd.id
+    LEFT JOIN cat_cargos_nominales ccn ON pda.cat_cargo_nominal_id = ccn.id
+    LEFT JOIN cat_parroquias cp ON pda.cat_parroquia_id = cp.id
+    LEFT JOIN cat_municipios cm ON cp.cat_municipio_id = cm.id
+    WHERE c.cat_tipo_personal_id = :tipo 
 ";
 if ($filtro_cargo) { $sql .= " AND c.id = :cargo "; }
 $sql .= " ORDER BY p.apellidos ASC";
@@ -447,19 +449,19 @@ if ($filtro_cargo) { $datos->bindParam(':cargo', $filtro_cargo, PDO::PARAM_INT);
 $datos->execute();
 $personal = $datos->fetchAll();
 
-$lista_cargos = $pdo->prepare("SELECT id, nombre FROM cat_cargos_areas WHERE tipo_personal_id = ? ORDER BY nombre ASC");
+$lista_cargos = $pdo->prepare("SELECT id, nombre FROM cat_cargos_areas WHERE cat_tipo_personal_id = ? ORDER BY nombre ASC");
 $lista_cargos->execute([$tipo_id]);
 $lista_cargos = $lista_cargos->fetchAll();
 
 $tipos_personal_all = $pdo->query("SELECT id, nombre FROM cat_tipos_personal ORDER BY id ASC")->fetchAll();
-$todos_cargos_raw = $pdo->query("SELECT id, nombre, tipo_personal_id FROM cat_cargos_areas ORDER BY nombre ASC")->fetchAll();
+$todos_cargos_raw = $pdo->query("SELECT id, nombre, cat_tipo_personal_id FROM cat_cargos_areas ORDER BY nombre ASC")->fetchAll();
 $cargos_por_tipo = [];
 foreach ($todos_cargos_raw as $cr) {
-    $cargos_por_tipo[$cr['tipo_personal_id']][] = ['id' => (int)$cr['id'], 'nombre' => $cr['nombre']];
+    $cargos_por_tipo[$cr['cat_tipo_personal_id']][] = ['id' => (int)$cr['id'], 'nombre' => $cr['nombre']];
 }
 
 $docsRepositorio = ($puedeCrear || $puedeEditar)
-    ? $pdo->query("SELECT d.id, d.codigo_archivo, d.nombre_original, d.fecha_subida, td.clave FROM documentos d JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id ORDER BY d.fecha_subida DESC, d.id DESC")->fetchAll()
+    ? $pdo->query("SELECT d.id, d.codigo_archivo, d.nombre_original, d.fecha_subida, td.clave FROM documentos d JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id ORDER BY d.fecha_subida DESC, d.id DESC")->fetchAll()
     : [];
 
 include '../Includes/header.php'; include '../Includes/sidebar.php';
@@ -813,7 +815,7 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
                             <input type="file" name="archivo_expediente[]" id="inputArchivosReales" multiple accept=".jpg,.jpeg,.png,.pdf,.webp,.doc,.docx,.xls,.xlsx" class="d-none">
                             <div class="dropzone-multiple mb-2" id="dropzoneArchivos">
                                 <i class="bi bi-files text-warning fs-3 d-block mb-1"></i>
-                                <div class="small text-muted mb-2">Los archivos que subas aquí quedarán guardados en el Archivo Digital</div>
+                                <div class="small text-muted mb-2">Los archivos que subas aquí quedarán cifrados en el Archivo Digital</div>
                                 <label for="inputArchivosReales" class="btn btn-warning btn-sm fw-bold rounded-pill px-4 shadow-sm text-dark" style="cursor: pointer;"><i class="bi bi-folder2-open me-1"></i> Elegir Múltiples Archivos...</label>
                             </div>
                             <div id="listaArchivosSeleccionados" class="d-flex flex-column gap-2" style="max-height: 210px; overflow-y: auto;"></div>
@@ -895,7 +897,7 @@ include '../Includes/header.php'; include '../Includes/sidebar.php';
                     </div></div>
                 </div>
             </div>
-            <div class="modal-footer bg-body border-top"><button type="submit" class="btn btn-primary w-100 fw-bold">Guardar Expediente y Archivos</button></div>
+            <div class="modal-footer bg-body border-top"><button type="submit" id="btnSubmitPersonal" class="btn btn-primary w-100 fw-bold">Guardar Expediente y Archivos</button></div>
         </form>
     </div>
 </div>
@@ -1066,7 +1068,8 @@ function resetearColaArchivos() {
     renderizarColaArchivos();
 }
 
-document.getElementById('formRegistroPersonal')?.addEventListener('submit', function() {
+// Expandir panel antes de la validación HTML5 si un archivo aún no tiene tipo seleccionado
+document.getElementById('btnSubmitPersonal')?.addEventListener('click', function() {
     for (let s of document.querySelectorAll('#listaArchivosSeleccionados select[required]')) {
         if (!s.value) { alternarPanelDoc('panelSubirDocs', false); break; }
     }
@@ -1235,7 +1238,6 @@ function drop(e) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-    // Mover modales y offcanvas al body para evitar bloqueos de z-index o overflow
     ['modalRegistro', 'modalBulkMove', 'modalQuickAddCargo', 'panelDatosExtra'].forEach(idEl => {
         const el = document.getElementById(idEl);
         if (el) document.body.appendChild(el);

@@ -31,8 +31,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nodos'])) {
 
         $personalExistente = array_flip($pdo->query("SELECT id FROM personal")->fetchAll(PDO::FETCH_COLUMN, 0));
         $actuales = [];
-        foreach ($pdo->query("SELECT personal_id, jefe_id FROM organigrama_jerarquia")->fetchAll(PDO::FETCH_ASSOC) as $rowA) {
-            $actuales[(int)$rowA['personal_id']] = $rowA['jefe_id'] !== null ? (int)$rowA['jefe_id'] : null;
+        foreach ($pdo->query("SELECT personal_id, personal_jefe_id FROM organigrama_jerarquia")->fetchAll(PDO::FETCH_ASSOC) as $rowA) {
+            $actuales[(int)$rowA['personal_id']] = $rowA['personal_jefe_id'] !== null ? (int)$rowA['personal_jefe_id'] : null;
         }
 
         $nuevos = [];
@@ -78,7 +78,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nodos'])) {
 
         $guardados = 0;
         if (count($nuevos) > 0) {
-            $stmt = $pdo->prepare("INSERT INTO organigrama_jerarquia (personal_id, jefe_id) VALUES (?, ?)");
+            $stmt = $pdo->prepare("INSERT INTO organigrama_jerarquia (personal_id, personal_jefe_id) VALUES (?, ?)");
             foreach ($nuevos as $emp_id => $jefe_id) {
                 $stmt->execute([$emp_id, $jefe_id]);
                 $guardados++;
@@ -96,20 +96,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nodos'])) {
 }
 
 $queryArbol = $pdo->query("
-    SELECT o.personal_id as id, o.jefe_id as pid, 
-           p.cedula, p.nombres, p.apellidos, c.nombre as cargo, c.tipo_personal_id,
+    SELECT o.personal_id as id, o.personal_jefe_id as pid, 
+           p.cedula, p.nombres, p.apellidos, c.nombre as cargo, c.cat_tipo_personal_id,
            pda.turno, p.fecha_ingreso, p.estado_laboral,
            pda.estado_civil, pda.nivel_academico, pda.tipo_sangre, cb.nombre as banco_nomina,
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Email' LIMIT 1) as correo_electronico,
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto IN ('Dirección Habitación','Dirección') LIMIT 1) as direccion_habitacion,
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Teléfono Personal' LIMIT 1) as telefono,
-           (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto_id
+           (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id WHERE de.personal_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto_id
     FROM organigrama_jerarquia o
     JOIN personal p ON o.personal_id = p.id
     LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-    LEFT JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
+    LEFT JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
     LEFT JOIN personal_datos_adicionales pda ON p.id = pda.personal_id
-    LEFT JOIN cat_bancos cb ON pda.banco_id = cb.id
+    LEFT JOIN cat_bancos cb ON pda.cat_banco_id = cb.id
 ")->fetchAll(PDO::FETCH_ASSOC);
 
 $permEditPorTipo = [
@@ -123,12 +123,12 @@ foreach ($queryArbol as $row) {
     $rawIni = mb_strtoupper(mb_substr($row['nombres'], 0, 1, 'UTF-8') . mb_substr($row['apellidos'], 0, 1, 'UTF-8'), 'UTF-8');
     $iniciales = preg_replace('/[^A-Z0-9ÁÉÍÓÚÜÑ]/u', '', $rawIni) ?: 'LU';
     $color = '0d6efd'; $textoColor = 'ffffff';
-    if ($row['tipo_personal_id'] == 2) $color = '198754';
-    if ($row['tipo_personal_id'] == 3) { $color = 'ffc107'; $textoColor = '000000'; }
+    if ($row['cat_tipo_personal_id'] == 2) $color = '198754';
+    if ($row['cat_tipo_personal_id'] == 3) { $color = 'ffc107'; $textoColor = '000000'; }
     
     $svgAvatar = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' fill='%23$color'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23$textoColor' font-size='40' font-family='Arial' font-weight='bold'>" . rawurlencode($iniciales) . "</text></svg>";
     $img = !empty($row['foto_id']) ? ('../PHP/descargar.php?id=' . (int)$row['foto_id'] . '&thumb=1') : $svgAvatar;
-    $tPers = (int)($row['tipo_personal_id'] ?: 1);
+    $tPers = (int)($row['cat_tipo_personal_id'] ?: 1);
 
     $data_tree[] = [
         'id' => (int)$row['id'],
@@ -153,14 +153,14 @@ foreach ($queryArbol as $row) {
 $jerarquia_actual = json_encode($data_tree, JSON_UNESCAPED_UNICODE);
 
 $empleados = $puedeCrear ? $pdo->query("
-    SELECT p.id, p.nombres, p.apellidos, c.nombre as cargo, c.tipo_personal_id,
+    SELECT p.id, p.nombres, p.apellidos, c.nombre as cargo, c.cat_tipo_personal_id as tipo_personal_id,
            p.cedula, p.fecha_ingreso, p.estado_laboral,
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Teléfono Personal' LIMIT 1) as telefono,
            (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Email' LIMIT 1) as correo_electronico,
-           (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id WHERE de.tabla_destino = 'personal' AND de.registro_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto_id
+           (SELECT d.id FROM documentos d JOIN documentos_enlaces de ON d.id = de.documento_id JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id WHERE de.personal_id = p.id AND td.clave = 'FOT' ORDER BY d.id DESC LIMIT 1) as foto_id
     FROM personal p 
     JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-    JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id 
+    JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id 
     WHERE p.estado_laboral = 'Activo'
     ORDER BY p.apellidos ASC
 ")->fetchAll(PDO::FETCH_ASSOC) : [];
@@ -291,7 +291,7 @@ include '../Includes/sidebar.php';
         opacity: 0.8;
     }
 
-    /* Corrección automática para orientación horizontal (l2r) si la hoja de estilos de OrgChart rota el lienzo */
+    /* Corrección automática para orientación horizontal (l2r) si la hoja CSS de OrgChart rota el lienzo */
     .orgchart.l2r-rotated-fix .node {
         width: 144px !important;
         height: 215px !important;
@@ -646,7 +646,6 @@ include '../Includes/sidebar.php';
         }
     });
 
-    // Convertir lista plana (id, pid) al formato jerárquico anidado de dabeng/OrgChart (protegido contra ciclos y múltiples raíces)
     function construirArbolDabeng() {
         if (!nodosPlanos || nodosPlanos.length === 0) return null;
 
@@ -655,7 +654,6 @@ include '../Includes/sidebar.php';
             mapa.set(Number(n.id), { ...n, id: Number(n.id), pid: n.pid ? Number(n.pid) : null, children: [] });
         });
 
-        // Romper posibles ciclos heredados de BD
         mapa.forEach(nodo => {
             const visitados = new Set([nodo.id]);
             let cursor = nodo.pid;
@@ -692,7 +690,6 @@ include '../Includes/sidebar.php';
         };
     }
 
-    // Sincronizar nodosPlanos con el estado real del árbol en dabeng/OrgChart v8+
     function sincronizarDesdeOrgChart() {
         if (!ocInstance || typeof ocInstance.getFlatDatasource !== 'function') return;
         const flat = ocInstance.getFlatDatasource();
@@ -826,7 +823,6 @@ include '../Includes/sidebar.php';
 
         ocInstance = new OrgChart(opts);
 
-        // Ajuste automático en orientación horizontal (l2r) si la hoja CSS de OrgChart rota el lienzo
         if (estructuraActual === 'horizontal' && ocInstance && ocInstance.chart) {
             const chartStyle = window.getComputedStyle(ocInstance.chart);
             const firstBody = ocInstance.chart.querySelector('.dabeng-card-body');
@@ -836,7 +832,6 @@ include '../Includes/sidebar.php';
             }
         }
 
-        // Evento Drag & Drop nativo (CustomEvent en dabeng/OrgChart v6+)
         if (ocInstance && ocInstance.chart) {
             ocInstance.chart.addEventListener('nodedrop.orgchart', function(event) {
                 if (!PUEDE_EDITAR_ORG) {
@@ -1064,7 +1059,6 @@ include '../Includes/sidebar.php';
                 if (confirm("¿Seguro que desea quitar a " + node.name + " del esquema gráfico?")) {
                     const pidPadre = node.pid;
                     nodosPlanos = nodosPlanos.filter(n => Number(n.id) !== id);
-                    // Reasignar subordinados directos al jefe del nodo quitado para no perder ramas
                     nodosPlanos.forEach(n => {
                         if (Number(n.pid) === id) n.pid = pidPadre;
                     });
@@ -1109,12 +1103,16 @@ include '../Includes/sidebar.php';
                 ingresoFmt = m ? `${m[3]}/${m[2]}/${m[1]}` : empData.fecha_ingreso;
             }
 
+            const imgSrc = empData.foto_id
+                ? ('../PHP/descargar.php?id=' + encodeURIComponent(empData.foto_id) + '&thumb=1')
+                : svgAvatar;
+
             nodosPlanos.push({
                 id: empId,
                 pid: pid,
                 name: empData.apellidos + ', ' + empData.nombres,
                 title: empData.cargo,
-                img: empData.foto ? empData.foto : svgAvatar,
+                img: imgSrc,
                 tipo_personal: tPers,
                 can_edit_crud: !!PERMISOS_EDIT_TIPO[tPers],
                 cedula: 'V-' + empData.cedula,
@@ -1212,12 +1210,10 @@ include '../Includes/sidebar.php';
         }
 
         if (treeEl) {
-            // Recomendado en el demo oficial de dabeng/OrgChart para pan/zoom táctil
             treeEl.addEventListener('touchmove', function (event) {
                 event.preventDefault();
             }, { passive: false });
 
-            // Diferenciar clic limpio de arrastre/paneo para abrir el menú del empleado
             let downPos = null;
             treeEl.addEventListener('mousedown', (e) => {
                 if (e.target.closest('.node')) {

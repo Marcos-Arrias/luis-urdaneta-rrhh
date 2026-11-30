@@ -126,10 +126,10 @@ CREATE TABLE `cat_municipios` (
 
 CREATE TABLE `cat_parroquias` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
-  `municipio_id` INT NOT NULL,
+  `cat_municipio_id` INT NOT NULL,
   `nombre` VARCHAR(80) NOT NULL,
-  UNIQUE KEY `uk_mp` (`municipio_id`, `nombre`),
-  CONSTRAINT `fk_par_mun` FOREIGN KEY (`municipio_id`) REFERENCES `cat_municipios`(`id`) ON DELETE RESTRICT
+  UNIQUE KEY `uk_mp` (`cat_municipio_id`, `nombre`),
+  CONSTRAINT `fk_par_mun` FOREIGN KEY (`cat_municipio_id`) REFERENCES `cat_municipios`(`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `cat_dependencias` (
@@ -157,10 +157,10 @@ CREATE TABLE `cat_tipos_personal` (
 
 CREATE TABLE `cat_cargos_areas` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
-  `tipo_personal_id` INT NOT NULL,
+  `cat_tipo_personal_id` INT NOT NULL,
   `nombre` VARCHAR(100) NOT NULL,
   `descripcion` VARCHAR(255) DEFAULT 'Cátedra / Función institucional.',
-  CONSTRAINT `fk_ca_tipo` FOREIGN KEY (`tipo_personal_id`) REFERENCES `cat_tipos_personal`(`id`) ON DELETE RESTRICT
+  CONSTRAINT `fk_ca_tipo` FOREIGN KEY (`cat_tipo_personal_id`) REFERENCES `cat_tipos_personal`(`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `cat_patologias` (
@@ -184,7 +184,7 @@ CREATE TABLE `cat_roles_participacion` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- -------------------------------------------------------------------------
--- 3. ENTIDADES DE NEGOCIO RRHH 3FN (12 TABLAS + ÍNDICES OPTIMIZADOS)
+-- 3. ENTIDADES DE NEGOCIO RRHH 3FN (12 TABLAS + FK ESTRICTAS + ARCO EXCLUSIVO)
 -- -------------------------------------------------------------------------
 
 CREATE TABLE `personal` (
@@ -202,11 +202,11 @@ CREATE TABLE `personal` (
 CREATE TABLE `personal_cargos` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `personal_id` INT NOT NULL,
-  `cargo_area_id` INT NOT NULL,
+  `cat_cargo_area_id` INT NOT NULL,
   `fecha_asignacion` DATE NOT NULL,
   `estado_cargo` ENUM('Vigente','Finalizado') DEFAULT 'Vigente',
   CONSTRAINT `fk_pc_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_pc_cargo` FOREIGN KEY (`cargo_area_id`) REFERENCES `cat_cargos_areas`(`id`) ON DELETE RESTRICT
+  CONSTRAINT `fk_pc_cargo` FOREIGN KEY (`cat_cargo_area_id`) REFERENCES `cat_cargos_areas`(`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `personal_contactos` (
@@ -227,37 +227,37 @@ CREATE TABLE `personal_datos_adicionales` (
   `talla_camisa` VARCHAR(10) DEFAULT NULL,
   `talla_pantalon` VARCHAR(10) DEFAULT NULL,
   `talla_calzado` VARCHAR(10) DEFAULT NULL,
-  `banco_id` INT DEFAULT NULL,
+  `cat_banco_id` INT DEFAULT NULL,
   `cuenta_bancaria` VARCHAR(30) DEFAULT NULL,
   `etnia` VARCHAR(50) DEFAULT NULL,
   `fecha_ingreso_mppe` DATE DEFAULT NULL,
-  `dependencia_id` INT DEFAULT NULL,
+  `cat_dependencia_id` INT DEFAULT NULL,
   `turno` ENUM('Mañana','Tarde','Completo','Integral','Nocturno') DEFAULT 'Mañana',
-  `cargo_nominal_id` INT DEFAULT NULL,
+  `cat_cargo_nominal_id` INT DEFAULT NULL,
   `horas_laborales` INT DEFAULT 0,
-  `parroquia_id` INT DEFAULT NULL,
+  `cat_parroquia_id` INT DEFAULT NULL,
   `centro_votacion` VARCHAR(150) DEFAULT NULL,
   CONSTRAINT `fk_pda_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_pda_banco` FOREIGN KEY (`banco_id`) REFERENCES `cat_bancos`(`id`) ON DELETE RESTRICT,
-  CONSTRAINT `fk_pda_dep` FOREIGN KEY (`dependencia_id`) REFERENCES `cat_dependencias`(`id`) ON DELETE RESTRICT,
-  CONSTRAINT `fk_pda_cn` FOREIGN KEY (`cargo_nominal_id`) REFERENCES `cat_cargos_nominales`(`id`) ON DELETE RESTRICT,
-  CONSTRAINT `fk_pda_parr` FOREIGN KEY (`parroquia_id`) REFERENCES `cat_parroquias`(`id`) ON DELETE RESTRICT
+  CONSTRAINT `fk_pda_banco` FOREIGN KEY (`cat_banco_id`) REFERENCES `cat_bancos`(`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_pda_dep` FOREIGN KEY (`cat_dependencia_id`) REFERENCES `cat_dependencias`(`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_pda_cn` FOREIGN KEY (`cat_cargo_nominal_id`) REFERENCES `cat_cargos_nominales`(`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_pda_parr` FOREIGN KEY (`cat_parroquia_id`) REFERENCES `cat_parroquias`(`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `personal_salud_patologias` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `personal_id` INT NOT NULL,
-  `patologia_id` INT NOT NULL,
+  `cat_patologia_id` INT NOT NULL,
   `medicamento_permanente` VARCHAR(150) DEFAULT NULL,
   `observaciones` TEXT DEFAULT NULL,
-  UNIQUE KEY `uk_pp` (`personal_id`, `patologia_id`),
+  UNIQUE KEY `uk_pp` (`personal_id`, `cat_patologia_id`),
   CONSTRAINT `fk_psp_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_psp_pat` FOREIGN KEY (`patologia_id`) REFERENCES `cat_patologias`(`id`) ON DELETE RESTRICT
+  CONSTRAINT `fk_psp_pat` FOREIGN KEY (`cat_patologia_id`) REFERENCES `cat_patologias`(`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `documentos` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
-  `tipo_documento_id` INT NOT NULL,
+  `cat_tipo_documento_id` INT NOT NULL,
   `codigo_archivo` VARCHAR(100) NOT NULL UNIQUE,
   `nombre_original` VARCHAR(200) NOT NULL,
   `ruta_archivo` VARCHAR(255) NOT NULL,
@@ -265,17 +265,7 @@ CREATE TABLE `documentos` (
   `tamano_bytes` BIGINT DEFAULT 0,
   `hash_verificacion` VARCHAR(64) DEFAULT NULL,
   `fecha_subida` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT `fk_doc_tipo` FOREIGN KEY (`tipo_documento_id`) REFERENCES `cat_tipos_documentos`(`id`) ON DELETE RESTRICT
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
-CREATE TABLE `documentos_enlaces` (
-  `id` INT AUTO_INCREMENT PRIMARY KEY,
-  `documento_id` INT NOT NULL,
-  `tabla_destino` ENUM('personal','asistencias','cronograma_eventos','institucional') NOT NULL,
-  `registro_id` INT NOT NULL,
-  `notas` VARCHAR(255) DEFAULT NULL,
-  KEY `idx_de` (`tabla_destino`, `registro_id`),
-  CONSTRAINT `fk_de_doc` FOREIGN KEY (`documento_id`) REFERENCES `documentos`(`id`) ON DELETE CASCADE
+  CONSTRAINT `fk_doc_tipo` FOREIGN KEY (`cat_tipo_documento_id`) REFERENCES `cat_tipos_documentos`(`id`) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `asistencias` (
@@ -317,22 +307,46 @@ CREATE TABLE `cronograma_eventos` (
 
 CREATE TABLE `cronograma_participantes` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
-  `evento_id` INT NOT NULL,
+  `cronograma_evento_id` INT NOT NULL,
   `personal_id` INT NOT NULL,
   `rol_participacion` VARCHAR(60) NOT NULL DEFAULT 'Asistente',
-  UNIQUE KEY `uk_ep` (`evento_id`, `personal_id`),
-  CONSTRAINT `fk_cp_ev` FOREIGN KEY (`evento_id`) REFERENCES `cronograma_eventos`(`id`) ON DELETE CASCADE,
+  UNIQUE KEY `uk_ep` (`cronograma_evento_id`, `personal_id`),
+  CONSTRAINT `fk_cp_ev` FOREIGN KEY (`cronograma_evento_id`) REFERENCES `cronograma_eventos`(`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_cp_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `organigrama_jerarquia` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `personal_id` INT NOT NULL UNIQUE,
-  `jefe_id` INT DEFAULT NULL,
+  `personal_jefe_id` INT DEFAULT NULL,
   `fecha_asignacion` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `estado_jerarquia` ENUM('Vigente','Reasignado') DEFAULT 'Vigente',
   CONSTRAINT `fk_org_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_org_jefe` FOREIGN KEY (`jefe_id`) REFERENCES `personal`(`id`) ON DELETE SET NULL
+  CONSTRAINT `fk_org_jefe` FOREIGN KEY (`personal_jefe_id`) REFERENCES `personal`(`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE `documentos_enlaces` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `documento_id` INT NOT NULL,
+  `personal_id` INT NULL DEFAULT NULL,
+  `asistencia_id` INT NULL DEFAULT NULL,
+  `cronograma_evento_id` INT NULL DEFAULT NULL,
+  `es_institucional` TINYINT(1) NOT NULL DEFAULT 0,
+  `notas` VARCHAR(255) DEFAULT NULL,
+  KEY `idx_de_doc` (`documento_id`),
+  UNIQUE KEY `uk_de_pers` (`documento_id`, `personal_id`),
+  UNIQUE KEY `uk_de_asis` (`documento_id`, `asistencia_id`),
+  UNIQUE KEY `uk_de_crono` (`documento_id`, `cronograma_evento_id`),
+  CONSTRAINT `fk_de_doc`   FOREIGN KEY (`documento_id`)         REFERENCES `documentos`(`id`)         ON DELETE CASCADE,
+  CONSTRAINT `fk_de_pers`  FOREIGN KEY (`personal_id`)          REFERENCES `personal`(`id`)           ON DELETE CASCADE,
+  CONSTRAINT `fk_de_asis`  FOREIGN KEY (`asistencia_id`)        REFERENCES `asistencias`(`id`)        ON DELETE CASCADE,
+  CONSTRAINT `fk_de_crono` FOREIGN KEY (`cronograma_evento_id`) REFERENCES `cronograma_eventos`(`id`) ON DELETE CASCADE,
+  CONSTRAINT `chk_de_arco_exclusivo` CHECK (
+    (CASE WHEN `personal_id` IS NOT NULL THEN 1 ELSE 0 END) +
+    (CASE WHEN `asistencia_id` IS NOT NULL THEN 1 ELSE 0 END) +
+    (CASE WHEN `cronograma_evento_id` IS NOT NULL THEN 1 ELSE 0 END) +
+    (CASE WHEN `es_institucional` = 1 THEN 1 ELSE 0 END) = 1
+  )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- -------------------------------------------------------------------------
@@ -347,7 +361,7 @@ INSERT INTO `configuracion_sistema` (`clave`, `valor`, `descripcion`) VALUES
 INSERT INTO `cat_municipios` (`id`, `nombre`) VALUES
 (1, 'Maracaibo'), (2, 'San Francisco');
 
-INSERT INTO `cat_parroquias` (`id`, `municipio_id`, `nombre`) VALUES
+INSERT INTO `cat_parroquias` (`id`, `cat_municipio_id`, `nombre`) VALUES
 (1, 1, 'Chiquinquirá'),
 (2, 1, 'Olegario Villalobos'),
 (3, 2, 'San Francisco');
@@ -370,7 +384,7 @@ INSERT INTO `cat_bancos` (`id`, `codigo`, `nombre`) VALUES
 INSERT INTO `cat_tipos_personal` (`id`, `nombre`) VALUES
 (1, 'Docente'), (2, 'Administrativo'), (3, 'Obrero');
 
-INSERT INTO `cat_cargos_areas` (`tipo_personal_id`, `nombre`, `descripcion`) VALUES
+INSERT INTO `cat_cargos_areas` (`cat_tipo_personal_id`, `nombre`, `descripcion`) VALUES
 (1, 'Biología', 'Cátedra de Ciencias Naturales'),
 (1, 'Matemáticas', 'Cátedra de Ciencias Exactas'),
 (2, 'Director/a', 'Dirección e Inspección del Plantel'),
@@ -399,7 +413,7 @@ INSERT INTO `cat_roles_participacion` (`nombre`, `color_badge`, `es_sistema`) VA
 ('Apoyo', 'warning', 1);
 
 -- -------------------------------------------------------------------------
--- 5. POBLADO DE MATRIZ RBAC JERÁRQUICA (USUARIOS, ROLES, MÓDULOS, VISTAS, PERMISOS)
+-- 5. POBLADO DE MATRIZ RBAC JERÁRQUICA
 -- -------------------------------------------------------------------------
 
 INSERT INTO `rol` (`id`, `nombre_rol`, `descripcion`) VALUES
@@ -435,7 +449,7 @@ INSERT INTO `permisos` (`id`, `nombre_permiso`, `descripcion`) VALUES
 (4, 'ELIMINAR', 'Borrar registros o archivos'),
 (5, 'EXPORTAR', 'Emitir reportes descargables');
 
--- Cuentas base (PHP/connection.php convierte automáticamente __PENDING_BCRYPT__ en PASSWORD_BCRYPT real)
+-- Cuentas base (PHP/connection.php convierte __PENDING_BCRYPT__ en PASSWORD_BCRYPT real)
 -- Claves iniciales: admin -> admin123 | gestor -> gestor123 | operador -> operador123
 INSERT INTO `usuario` (`id`, `nombre`, `email`, `password_hash`, `activo`) VALUES
 (1, 'admin',    'admin@urdaneta.edu.ve',    '__PENDING_BCRYPT__', 1),
@@ -448,11 +462,10 @@ INSERT INTO `r_usuario_rol` (`usuario_id`, `rol_id`) VALUES
 (3, 3);
 
 INSERT INTO `r_modulo_rol` (`id`, `rol_id`, `modulo_id`, `habilitado`) VALUES
-(1, 1, 1, 1), (2, 1, 2, 1), (3, 1, 3, 1), -- SuperAdmin: Módulos 1, 2, 3
-(4, 2, 1, 1), (5, 2, 2, 1),               -- Gestor: Módulos 1, 2
-(6, 3, 1, 1), (7, 3, 2, 1);               -- Operador: Módulos 1, 2
+(1, 1, 1, 1), (2, 1, 2, 1), (3, 1, 3, 1),
+(4, 2, 1, 1), (5, 2, 2, 1),
+(6, 3, 1, 1), (7, 3, 2, 1);
 
--- Permisos SuperAdmin (vistas 1..14 x permisos 1..5)
 INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`) VALUES
 (1,1,1,1),(1,1,2,1),(1,1,3,1),(1,1,4,1),(1,1,5,1),
 (1,2,1,1),(1,2,2,1),(1,2,3,1),(1,2,4,1),(1,2,5,1),
@@ -469,7 +482,6 @@ INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `perm
 (3,13,1,1),(3,13,2,1),(3,13,3,1),(3,13,4,1),(3,13,5,1),
 (3,14,1,1),(3,14,2,1),(3,14,3,1),(3,14,4,1),(3,14,5,1);
 
--- Permisos Gestor (vistas 1..9 x permisos 1,2,3,5 - sin ELIMINAR)
 INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`) VALUES
 (4,1,1,1),(4,1,2,1),(4,1,3,1),(4,1,5,1),
 (4,2,1,1),(4,2,2,1),(4,2,3,1),(4,2,5,1),
@@ -481,13 +493,12 @@ INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `perm
 (5,8,1,1),(5,8,2,1),(5,8,3,1),(5,8,5,1),
 (5,9,1,1),(5,9,2,1),(5,9,3,1),(5,9,5,1);
 
--- Permisos Operador (Dashboard LEER, Asistencias LEER+CREAR, Cronograma LEER)
 INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`) VALUES
 (6,1,1,1),
 (7,7,1,1),(7,7,2,1),(7,8,1,1);
 
 -- -------------------------------------------------------------------------
--- 6. DATOS DE PRUEBA DEL NEGOCIO (PERSONAL, EXPEDIENTES, OPERACIÓN)
+-- 6. DATOS DE PRUEBA DEL NEGOCIO
 -- -------------------------------------------------------------------------
 
 INSERT INTO `personal` (`id`, `cedula`, `nombres`, `apellidos`, `fecha_nacimiento`, `fecha_ingreso`, `estado_laboral`) VALUES
@@ -498,13 +509,13 @@ INSERT INTO `personal` (`id`, `cedula`, `nombres`, `apellidos`, `fecha_nacimient
 (5, '16890321', 'José Gregorio', 'Briceño Morales',      '1982-08-25', '2015-05-10', 'Activo'),
 (6, '14321987', 'Carmen Luisa',  'Pirela Soto',          '1979-07-04', '2014-09-15', 'Reposo');
 
-INSERT INTO `personal_cargos` (`personal_id`, `cargo_area_id`, `fecha_asignacion`, `estado_cargo`) VALUES
-(1, 3, '2012-09-16', 'Vigente'), -- Director/a (Admin)
-(2, 4, '2016-02-01', 'Vigente'), -- Secretaria (Admin)
-(3, 1, '2018-10-01', 'Vigente'), -- Biología (Docente)
-(4, 2, '2020-01-15', 'Vigente'), -- Matemáticas (Docente)
-(5, 5, '2015-05-10', 'Vigente'), -- Mantenimiento General (Obrero)
-(6, 1, '2014-09-15', 'Vigente'); -- Biología (Docente - en Reposo)
+INSERT INTO `personal_cargos` (`personal_id`, `cat_cargo_area_id`, `fecha_asignacion`, `estado_cargo`) VALUES
+(1, 3, '2012-09-16', 'Vigente'),
+(2, 4, '2016-02-01', 'Vigente'),
+(3, 1, '2018-10-01', 'Vigente'),
+(4, 2, '2020-01-15', 'Vigente'),
+(5, 5, '2015-05-10', 'Vigente'),
+(6, 1, '2014-09-15', 'Vigente');
 
 INSERT INTO `personal_contactos` (`personal_id`, `tipo_contacto`, `valor`) VALUES
 (1, 'Teléfono Personal', '0414-6123456'),
@@ -520,9 +531,9 @@ INSERT INTO `personal_contactos` (`personal_id`, `tipo_contacto`, `valor`) VALUE
 
 INSERT INTO `personal_datos_adicionales` (
   `personal_id`, `estado_civil`, `cantidad_hijos`, `nivel_academico`, `tipo_sangre`,
-  `talla_camisa`, `talla_pantalon`, `talla_calzado`, `banco_id`, `cuenta_bancaria`,
-  `etnia`, `fecha_ingreso_mppe`, `dependencia_id`, `turno`, `cargo_nominal_id`,
-  `horas_laborales`, `parroquia_id`, `centro_votacion`
+  `talla_camisa`, `talla_pantalon`, `talla_calzado`, `cat_banco_id`, `cuenta_bancaria`,
+  `etnia`, `fecha_ingreso_mppe`, `cat_dependencia_id`, `turno`, `cat_cargo_nominal_id`,
+  `horas_laborales`, `cat_parroquia_id`, `centro_votacion`
 ) VALUES
 (1, 'Casado/a', 2, 'Magíster en Gerencia Educativa', 'O+', 'M', '30', '38', 1, '01020111223344556677', 'No Aplica', '2010-09-16', 2, 'Completo', 2, 40, 2, 'U.E.N. Luis Urdaneta'),
 (2, 'Soltero/a', 1, 'TSU en Administración', 'A+', 'L', '32', '41', 2, '01050222334455667788', 'No Aplica', '2016-02-01', 2, 'Mañana', 2, 36, 1, 'E.B.N. Francisco Ochoa'),
@@ -531,13 +542,13 @@ INSERT INTO `personal_datos_adicionales` (
 (5, 'Concubinato', 3, 'Bachiller en Ciencias', 'O+', 'XL', '36', '43', 1, '01020555667788990011', 'Wayúu', '2015-05-10', 2, 'Mañana', 3, 40, 3, 'U.E.N. San Francisco'),
 (6, 'Divorciado/a', 2, 'Licenciada en Educación Integral', 'A+', 'M', '30', '38', 1, '01020666778899001122', 'No Aplica', '2014-09-15', 1, 'Tarde', 1, 36, 2, 'U.E.N. Luis Urdaneta');
 
-INSERT INTO `personal_salud_patologias` (`personal_id`, `patologia_id`, `medicamento_permanente`, `observaciones`) VALUES
+INSERT INTO `personal_salud_patologias` (`personal_id`, `cat_patologia_id`, `medicamento_permanente`, `observaciones`) VALUES
 (1, 2, 'Losartán 50mg', 'Control cardiológico semestral'),
 (3, 1, NULL, 'Alergia severa a derivados de penicilina'),
 (5, 4, 'Loratadina según indicación', 'Sensibilidad al polvo'),
 (6, 3, 'Metformina 850mg', 'En reposo médico preventivo');
 
-INSERT INTO `organigrama_jerarquia` (`personal_id`, `jefe_id`, `estado_jerarquia`) VALUES
+INSERT INTO `organigrama_jerarquia` (`personal_id`, `personal_jefe_id`, `estado_jerarquia`) VALUES
 (1, NULL, 'Vigente'),
 (2, 1, 'Vigente'),
 (3, 1, 'Vigente'),
@@ -555,7 +566,7 @@ INSERT INTO `cronograma_eventos` (`id`, `fecha`, `hora_inicio`, `hora_fin`, `tit
 (1, CURDATE(), '09:00:00', '10:30:00', 'Consejo Técnico Docente', 'Evaluación académica y organización de turnos del lapso.', 1),
 (2, DATE_ADD(CURDATE(), INTERVAL 2 DAY), '14:00:00', '16:00:00', 'Actualización de Expedientes MPPE', 'Recepción de títulos y constancias médicas en Secretaría.', 1);
 
-INSERT INTO `cronograma_participantes` (`evento_id`, `personal_id`, `rol_participacion`) VALUES
+INSERT INTO `cronograma_participantes` (`cronograma_evento_id`, `personal_id`, `rol_participacion`) VALUES
 (1, 1, 'Organizador'),
 (1, 3, 'Ponente'),
 (1, 4, 'Asistente'),
@@ -578,8 +589,8 @@ INSERT INTO `auditoria_logs` (`usuario_id`, `accion`, `tabla_afectada`, `registr
 CREATE OR REPLACE VIEW `vw_resumen_personal_categoria` AS
 SELECT t.id AS tipo_id, t.nombre AS categoria, COUNT(DISTINCT p.id) AS total_activos
 FROM cat_tipos_personal t
-LEFT JOIN cat_cargos_areas c ON t.id = c.tipo_personal_id
-LEFT JOIN personal_cargos pc ON c.id = pc.cargo_area_id AND pc.estado_cargo = 'Vigente'
+LEFT JOIN cat_cargos_areas c ON t.id = c.cat_tipo_personal_id
+LEFT JOIN personal_cargos pc ON c.id = pc.cat_cargo_area_id AND pc.estado_cargo = 'Vigente'
 LEFT JOIN personal p ON pc.personal_id = p.id AND p.estado_laboral = 'Activo'
 GROUP BY t.id, t.nombre;
 

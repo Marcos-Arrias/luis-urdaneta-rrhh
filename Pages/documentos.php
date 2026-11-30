@@ -28,7 +28,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $todosDocs = $pdo->query("SELECT id, codigo_archivo, ruta_archivo FROM documentos")->fetchAll(PDO::FETCH_ASSOC);
             $cifradosAhora = 0;
             $yaCifrados    = 0;
-            $noEncontrados = 0;
 
             foreach ($todosDocs as $docRow) {
                 $real = resolverRutaFisicaDocumento($docRow['ruta_archivo']);
@@ -41,8 +40,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             $cifradosAhora++;
                         }
                     }
-                } else {
-                    $noEncontrados++;
                 }
             }
 
@@ -127,16 +124,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $rutaRelativaBD = '../documentos/' . $codigo;
 
             if (move_uploaded_file($_FILES['archivo']['tmp_name'], $rutaFinal)) {
-                // Cifrado local inmediato en reposo (AES-256-GCM)
                 encriptarArchivoLocal($rutaFinal);
 
                 $pdo->beginTransaction();
-                $stmtDoc = $pdo->prepare("INSERT INTO documentos (tipo_documento_id, codigo_archivo, nombre_original, ruta_archivo, mime_type, tamano_bytes, hash_verificacion) VALUES (?, ?, ?, ?, ?, ?, ?)");
+                $stmtDoc = $pdo->prepare("INSERT INTO documentos (cat_tipo_documento_id, codigo_archivo, nombre_original, ruta_archivo, mime_type, tamano_bytes, hash_verificacion) VALUES (?, ?, ?, ?, ?, ?, ?)");
                 $stmtDoc->execute([$tipoDocId, $codigo, $nombreOrig, $rutaRelativaBD, $mime, $tamano, $hash]);
-                $docId = $pdo->lastInsertId();
+                $docId = (int)$pdo->lastInsertId();
 
-                $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, tabla_destino, registro_id, notas) VALUES (?, ?, ?, ?)")
-                    ->execute([$docId, $tabla_destino, $registro_id, $notas]);
+                if ($tabla_destino === 'personal') {
+                    $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, personal_id, es_institucional, notas) VALUES (?, ?, 0, ?)")
+                        ->execute([$docId, $registro_id, $notas]);
+                } elseif ($tabla_destino === 'cronograma_eventos') {
+                    $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, cronograma_evento_id, es_institucional, notas) VALUES (?, ?, 0, ?)")
+                        ->execute([$docId, $registro_id, $notas]);
+                } else {
+                    $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, es_institucional, notas) VALUES (?, 1, ?)")
+                        ->execute([$docId, $notas]);
+                }
 
                 registrarHistorial($pdo, 'Documentos', 'CREAR', "Subió y cifró el archivo $nombreOrig ($codigo).", $docId);
                 $pdo->commit();
@@ -147,7 +151,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
 
-        // C. ACCIÓN: ASOCIAR DOCUMENTO EXISTENTE
+        // C. ACCIÓN: ASOCIAR DOCUMENTO EXISTENTE (ARCO EXCLUSIVO)
         elseif ($accion === 'vincular_extra') {
             if (!$puedeEditar) {
                 http_response_code(403);
@@ -188,12 +192,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             $pdo->beginTransaction();
-            $chkDup = $pdo->prepare("SELECT id FROM documentos_enlaces WHERE documento_id = ? AND tabla_destino = ? AND registro_id = ? LIMIT 1");
-            $chkDup->execute([$docId, $tabla_destino, $registro_id]);
-            if (!$chkDup->fetchColumn()) {
-                $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, tabla_destino, registro_id, notas) VALUES (?, ?, ?, ?)")
-                    ->execute([$docId, $tabla_destino, $registro_id, $notas]);
-                registrarHistorial($pdo, 'Documentos', 'ACTUALIZAR', "Asoció el documento #$docId con otro registro.", $docId);
+            if ($tabla_destino === 'personal') {
+                $chkDup = $pdo->prepare("SELECT id FROM documentos_enlaces WHERE documento_id = ? AND personal_id = ? LIMIT 1");
+                $chkDup->execute([$docId, $registro_id]);
+                if (!$chkDup->fetchColumn()) {
+                    $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, personal_id, es_institucional, notas) VALUES (?, ?, 0, ?)")
+                        ->execute([$docId, $registro_id, $notas]);
+                    registrarHistorial($pdo, 'Documentos', 'ACTUALIZAR', "Asoció el documento #$docId con trabajador #$registro_id.", $docId);
+                }
+            } elseif ($tabla_destino === 'cronograma_eventos') {
+                $chkDup = $pdo->prepare("SELECT id FROM documentos_enlaces WHERE documento_id = ? AND cronograma_evento_id = ? LIMIT 1");
+                $chkDup->execute([$docId, $registro_id]);
+                if (!$chkDup->fetchColumn()) {
+                    $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, cronograma_evento_id, es_institucional, notas) VALUES (?, ?, 0, ?)")
+                        ->execute([$docId, $registro_id, $notas]);
+                    registrarHistorial($pdo, 'Documentos', 'ACTUALIZAR', "Asoció el documento #$docId con evento #$registro_id.", $docId);
+                }
+            } else {
+                $chkDup = $pdo->prepare("SELECT id FROM documentos_enlaces WHERE documento_id = ? AND es_institucional = 1 LIMIT 1");
+                $chkDup->execute([$docId]);
+                if (!$chkDup->fetchColumn()) {
+                    $pdo->prepare("INSERT INTO documentos_enlaces (documento_id, es_institucional, notas) VALUES (?, 1, ?)")
+                        ->execute([$docId, $notas]);
+                    registrarHistorial($pdo, 'Documentos', 'ACTUALIZAR', "Marcó el documento #$docId como documento institucional.", $docId);
+                }
             }
             $pdo->commit();
             header("Location: documentos.php?msg=vinculado");
@@ -237,17 +259,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $documentos = $pdo->query("
     SELECT d.*, td.clave, td.nombre as tipo_nombre
     FROM documentos d
-    JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id
+    JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id
     ORDER BY d.fecha_subida DESC
 ")->fetchAll(PDO::FETCH_ASSOC);
 
 $enlacesRaw = $pdo->query("
-    SELECT de.*, 
+    SELECT de.*,
+           CASE
+               WHEN de.personal_id IS NOT NULL THEN 'personal'
+               WHEN de.cronograma_evento_id IS NOT NULL THEN 'cronograma_eventos'
+               WHEN de.asistencia_id IS NOT NULL THEN 'asistencias'
+               ELSE 'institucional'
+           END AS tabla_destino,
            CONCAT(p.apellidos, ', ', p.nombres, ' (V-', p.cedula, ')') as nombre_personal,
-           CONCAT(ce.titulo, ' (', DATE_FORMAT(ce.fecha, '%d/%m/%Y'), ')') as nombre_evento
+           CONCAT(ce.titulo, ' (', DATE_FORMAT(ce.fecha, '%d/%m/%Y'), ')') as nombre_evento,
+           DATE_FORMAT(a.fecha, '%d/%m/%Y') as fecha_asistencia
     FROM documentos_enlaces de
-    LEFT JOIN personal p ON de.tabla_destino = 'personal' AND de.registro_id = p.id
-    LEFT JOIN cronograma_eventos ce ON de.tabla_destino = 'cronograma_eventos' AND de.registro_id = ce.id
+    LEFT JOIN personal p ON de.personal_id = p.id
+    LEFT JOIN cronograma_eventos ce ON de.cronograma_evento_id = ce.id
+    LEFT JOIN asistencias a ON de.asistencia_id = a.id
 ")->fetchAll(PDO::FETCH_ASSOC);
 
 $enlacesPorDoc = [];
@@ -440,9 +470,11 @@ include '../Includes/sidebar.php';
                                         <?php if ($v['tabla_destino'] === 'institucional'): ?>
                                             <span class="badge bg-body-secondary text-body border rounded-pill"><i class="bi bi-building me-1"></i> Documento General</span>
                                         <?php elseif ($v['tabla_destino'] === 'personal'): ?>
-                                            <span class="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill"><i class="bi bi-person-fill me-1"></i> <?= htmlspecialchars($v['nombre_personal'] ?? 'Trabajador #' . $v['registro_id']) ?></span>
+                                            <span class="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill"><i class="bi bi-person-fill me-1"></i> <?= htmlspecialchars($v['nombre_personal'] ?? 'Trabajador #' . $v['personal_id']) ?></span>
                                         <?php elseif ($v['tabla_destino'] === 'cronograma_eventos'): ?>
-                                            <span class="badge bg-warning-subtle text-warning-emphasis border rounded-pill"><i class="bi bi-calendar-event me-1"></i> <?= htmlspecialchars($v['nombre_evento'] ?? 'Evento #' . $v['registro_id']) ?></span>
+                                            <span class="badge bg-warning-subtle text-warning-emphasis border rounded-pill"><i class="bi bi-calendar-event me-1"></i> <?= htmlspecialchars($v['nombre_evento'] ?? 'Evento #' . $v['cronograma_evento_id']) ?></span>
+                                        <?php elseif ($v['tabla_destino'] === 'asistencias'): ?>
+                                            <span class="badge bg-info-subtle text-info-emphasis border rounded-pill"><i class="bi bi-person-check me-1"></i> Asistencia <?= htmlspecialchars($v['fecha_asistencia'] ?? '') ?></span>
                                         <?php endif; ?>
                                     <?php endforeach; ?>
                                 <?php else: ?>

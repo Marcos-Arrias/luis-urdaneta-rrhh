@@ -87,22 +87,26 @@ if (!headers_sent()) {
                 appChannel.postMessage('instancia_previa_activa');
             } else if (evento.data === 'instancia_previa_activa') {
                 soyLaInstanciaOriginal = false;
-                document.body.innerHTML = `
-                    <div class="d-flex justify-content-center align-items-center min-vh-100 p-3 bg-body-tertiary">
-                        <div class="card border-0 shadow-lg text-center p-4 p-md-5" style="max-width: 480px;">
-                            <div class="mx-auto mb-3 icon-circle bg-warning-subtle text-warning-emphasis" style="width: 72px; height: 72px;">
-                                <i class="bi bi-shield-exclamation fs-1"></i>
+                const mostrarBloqueoPestana = () => {
+                    document.body.innerHTML = `
+                        <div class="d-flex justify-content-center align-items-center min-vh-100 p-3 bg-body-tertiary">
+                            <div class="card border-0 shadow-lg text-center p-4 p-md-5" style="max-width: 480px;">
+                                <div class="mx-auto mb-3 icon-circle bg-warning-subtle text-warning-emphasis" style="width: 72px; height: 72px;">
+                                    <i class="bi bi-shield-exclamation fs-1"></i>
+                                </div>
+                                <h4 class="fw-bold mb-2">Sistema en Uso</h4>
+                                <p class="text-muted small mb-4">
+                                    El Portal RRHH ya se encuentra abierto en otra pestaña principal. Para proteger la integridad de los datos, esta instancia secundaria ha sido bloqueada.
+                                </p>
+                                <button onclick="cerrarPestanaSeguro()" class="btn btn-danger rounded-pill px-4 fw-bold">
+                                    <i class="bi bi-x-circle me-1"></i> Cerrar esta pestaña
+                                </button>
                             </div>
-                            <h4 class="fw-bold mb-2">Sistema en Uso</h4>
-                            <p class="text-muted small mb-4">
-                                El Portal RRHH ya se encuentra abierto en otra pestaña principal. Para proteger la integridad de los datos, esta instancia secundaria ha sido bloqueada.
-                            </p>
-                            <button onclick="cerrarPestanaSeguro()" class="btn btn-danger rounded-pill px-4 fw-bold">
-                                <i class="bi bi-x-circle me-1"></i> Cerrar esta pestaña
-                            </button>
                         </div>
-                    </div>
-                `;
+                    `;
+                };
+                if (document.body) mostrarBloqueoPestana();
+                else document.addEventListener('DOMContentLoaded', mostrarBloqueoPestana);
                 window.stop();
             }
         };

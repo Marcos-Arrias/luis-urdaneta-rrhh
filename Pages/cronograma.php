@@ -20,51 +20,6 @@ $coloresRolesMapa = [
     'secondary' => 'bg-body-secondary text-body border'
 ];
 
-// =========================================================================
-// 2. ACTUALIZACIÓN AUTOMÁTICA DE ESQUEMA PARA ROLES INDIVIDUALES Y RÁPIDOS
-// =========================================================================
-function asegurarEsquemaRolesParticipacion($pdo) {
-    $pdo->exec("
-        CREATE TABLE IF NOT EXISTS `cat_roles_participacion` (
-            `id` INT AUTO_INCREMENT PRIMARY KEY,
-            `nombre` VARCHAR(60) NOT NULL UNIQUE,
-            `color_badge` VARCHAR(20) NOT NULL DEFAULT 'secondary',
-            `es_sistema` TINYINT(1) NOT NULL DEFAULT 0
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-    ");
-
-    $pdo->exec("
-        INSERT IGNORE INTO `cat_roles_participacion` (`nombre`, `color_badge`, `es_sistema`) VALUES
-        ('Organizador', 'primary', 1),
-        ('Ponente', 'info', 1),
-        ('Asistente', 'secondary', 1),
-        ('Apoyo', 'warning', 1)
-    ");
-
-    // Si la columna aún es ENUM, ampliarla a VARCHAR(60) conservando los datos existentes
-    $stCol = $pdo->query("
-        SELECT DATA_TYPE
-        FROM information_schema.COLUMNS
-        WHERE TABLE_SCHEMA = DATABASE()
-          AND TABLE_NAME = 'cronograma_participantes'
-          AND COLUMN_NAME = 'rol_participacion'
-        LIMIT 1
-    ");
-    $dataType = strtolower((string)$stCol->fetchColumn());
-    if ($dataType === 'enum') {
-        $pdo->exec("
-            ALTER TABLE `cronograma_participantes`
-            MODIFY COLUMN `rol_participacion` VARCHAR(60) NOT NULL DEFAULT 'Asistente'
-        ");
-    }
-}
-
-try {
-    asegurarEsquemaRolesParticipacion($pdo);
-} catch (PDOException $e) {
-    // Continuar con respaldo seguro si no tuviera privilegios ALTER
-}
-
 $hoy = date('Y-m-d');
 $fechaFiltro = $_GET['fecha_filtro'] ?? $hoy;
 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fechaFiltro)) {
@@ -72,7 +27,7 @@ if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $fechaFiltro)) {
 }
 
 // =========================================================================
-// 3. ENDPOINTS AJAX PARA ROLES RÁPIDOS (CON CSRF + RBAC + ACID)
+// 2. ENDPOINTS AJAX PARA ROLES RÁPIDOS (CON CSRF + RBAC + ACID)
 // =========================================================================
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_accion'])) {
     if (ob_get_level() > 0) ob_clean();
@@ -188,7 +143,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_accion'])) {
 }
 
 // =========================================================================
-// 4. PROCESAMIENTO POST DE ACTIVIDADES (CSRF + RBAC + ROLES INDIVIDUALES)
+// 3. PROCESAMIENTO POST DE ACTIVIDADES (CSRF + RBAC + ROLES INDIVIDUALES)
 // =========================================================================
 $rolesDisponibles = $pdo->query("SELECT id, nombre, color_badge, es_sistema FROM cat_roles_participacion ORDER BY es_sistema DESC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
 $mapaRolesPorNombreLower = [];
@@ -238,7 +193,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit;
             }
 
-            // Leer mapa individual [personal_id => rol_individual] desde JSON o inputs individuales
             $asignacionesRaw = [];
             if (!empty($_POST['participantes_json'])) {
                 $dec = json_decode($_POST['participantes_json'], true);
@@ -262,7 +216,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
 
-            // Validar que cada personal_id exista realmente en BD y normalizar rol contra catálogo
             $asignacionesValidas = [];
             if (!empty($asignacionesRaw)) {
                 $idsSolicitados = array_keys($asignacionesRaw);
@@ -293,7 +246,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 if (!empty($asignacionesValidas)) {
                     $stmtPart = $pdo->prepare("
-                        INSERT INTO cronograma_participantes (evento_id, personal_id, rol_participacion)
+                        INSERT INTO cronograma_participantes (cronograma_evento_id, personal_id, rol_participacion)
                         VALUES (?, ?, ?)
                     ");
                     foreach ($asignacionesValidas as $pid => $rolIndividual) {
@@ -327,11 +280,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     WHERE id = ?
                 ")->execute([$fecha, $hIniNorm, $hFinNorm, $titulo, $descGuardar, $eventoId]);
 
-                $pdo->prepare("DELETE FROM cronograma_participantes WHERE evento_id = ?")->execute([$eventoId]);
+                $pdo->prepare("DELETE FROM cronograma_participantes WHERE cronograma_evento_id = ?")->execute([$eventoId]);
 
                 if (!empty($asignacionesValidas)) {
                     $stmtPart = $pdo->prepare("
-                        INSERT INTO cronograma_participantes (evento_id, personal_id, rol_participacion)
+                        INSERT INTO cronograma_participantes (cronograma_evento_id, personal_id, rol_participacion)
                         VALUES (?, ?, ?)
                     ");
                     foreach ($asignacionesValidas as $pid => $rolIndividual) {
@@ -363,7 +316,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stTit->execute([$eventoId]);
                 $tituloDel = $stTit->fetchColumn() ?: ('#' . $eventoId);
 
-                $pdo->prepare("DELETE FROM documentos_enlaces WHERE tabla_destino = 'cronograma_eventos' AND registro_id = ?")
+                $pdo->prepare("DELETE FROM documentos_enlaces WHERE cronograma_evento_id = ?")
                     ->execute([$eventoId]);
                 $pdo->prepare("DELETE FROM cronograma_eventos WHERE id = ?")
                     ->execute([$eventoId]);
@@ -384,7 +337,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 // =========================================================================
-// 5. CONSULTAS DE LECTURA PARA LA AGENDA DIARIA Y TIRA DE 7 DÍAS
+// 4. CONSULTAS DE LECTURA PARA LA AGENDA DIARIA Y TIRA DE 7 DÍAS
 // =========================================================================
 $ayer   = date('Y-m-d', strtotime($fechaFiltro . ' -1 day'));
 $manana = date('Y-m-d', strtotime($fechaFiltro . ' +1 day'));
@@ -407,11 +360,11 @@ if (!empty($eventos)) {
     $phEv  = implode(',', array_fill(0, count($evIds), '?'));
 
     $stPart = $pdo->prepare("
-        SELECT cp.evento_id, cp.personal_id, cp.rol_participacion,
+        SELECT cp.cronograma_evento_id AS evento_id, cp.personal_id, cp.rol_participacion,
                p.nombres, p.apellidos, p.cedula
         FROM cronograma_participantes cp
         JOIN personal p ON cp.personal_id = p.id
-        WHERE cp.evento_id IN ($phEv)
+        WHERE cp.cronograma_evento_id IN ($phEv)
         ORDER BY FIELD(cp.rol_participacion, 'Organizador', 'Ponente', 'Asistente', 'Apoyo'), cp.rol_participacion ASC, p.apellidos ASC, p.nombres ASC
     ");
     $stPart->execute($evIds);
@@ -420,12 +373,12 @@ if (!empty($eventos)) {
     }
 
     $stDocs = $pdo->prepare("
-        SELECT de.registro_id AS evento_id, d.id AS documento_id, d.codigo_archivo,
-               d.nombre_original, d.ruta_archivo, td.clave
+        SELECT de.cronograma_evento_id AS evento_id, d.id AS documento_id, d.codigo_archivo,
+               d.nombre_original, td.clave
         FROM documentos_enlaces de
         JOIN documentos d ON de.documento_id = d.id
-        JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id
-        WHERE de.tabla_destino = 'cronograma_eventos' AND de.registro_id IN ($phEv)
+        JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id
+        WHERE de.cronograma_evento_id IN ($phEv)
         ORDER BY d.id DESC
     ");
     $stDocs->execute($evIds);
@@ -451,7 +404,7 @@ foreach ($stSem->fetchAll(PDO::FETCH_ASSOC) as $s) {
 
 $proximosEventos = $pdo->query("
     SELECT e.id, e.fecha, e.hora_inicio, e.hora_fin, e.titulo,
-           (SELECT COUNT(*) FROM cronograma_participantes cp WHERE cp.evento_id = e.id) AS total_part
+           (SELECT COUNT(*) FROM cronograma_participantes cp WHERE cp.cronograma_evento_id = e.id) AS total_part
     FROM cronograma_eventos e
     WHERE e.fecha >= CURDATE()
     ORDER BY e.fecha ASC, e.hora_inicio ASC
@@ -466,8 +419,8 @@ $personalActivo = ($puedeCrear || $puedeEditar)
                COALESCE(MAX(t.nombre), 'Sin Categoría') AS tipo_nombre
         FROM personal p
         LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-        LEFT JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
-        LEFT JOIN cat_tipos_personal t ON c.tipo_personal_id = t.id
+        LEFT JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+        LEFT JOIN cat_tipos_personal t ON c.cat_tipo_personal_id = t.id
         WHERE p.estado_laboral = 'Activo'
         GROUP BY p.id, p.cedula, p.nombres, p.apellidos
         ORDER BY p.apellidos ASC, p.nombres ASC
@@ -486,33 +439,14 @@ include '../Includes/sidebar.php';
 ?>
 
 <style>
-.day-card {
-    transition: all 0.2s ease-in-out;
-    border-radius: 12px;
-    min-width: 105px;
-}
-.day-card:hover {
-    transform: translateY(-3px);
-}
-.crono-event-card {
-    border-left: 5px solid var(--bs-primary) !important;
-    transition: transform 0.2s ease, box-shadow 0.2s ease;
-}
-.crono-event-card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.08) !important;
-}
-.crono-picker-box,
-.crono-assigned-box {
-    max-height: 240px;
-    overflow-y: auto;
-}
-.crono-worker-item:hover {
-    background-color: rgba(var(--bs-primary-rgb), 0.06);
-}
+.day-card { transition: all 0.2s ease-in-out; border-radius: 12px; min-width: 105px; }
+.day-card:hover { transform: translateY(-3px); }
+.crono-event-card { border-left: 5px solid var(--bs-primary) !important; transition: transform 0.2s ease, box-shadow 0.2s ease; }
+.crono-event-card:hover { transform: translateY(-2px); box-shadow: 0 8px 22px rgba(0, 0, 0, 0.08) !important; }
+.crono-picker-box, .crono-assigned-box { max-height: 240px; overflow-y: auto; }
+.crono-worker-item:hover { background-color: rgba(var(--bs-primary-rgb), 0.06); }
 </style>
 
-<!-- CABECERA -->
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
     <div>
         <h2 class="fw-bold mb-1"><i class="bi bi-calendar-event me-2 text-primary"></i> Cronograma Institucional</h2>
@@ -525,7 +459,6 @@ include '../Includes/sidebar.php';
     <?php endif; ?>
 </div>
 
-<!-- ALERTAS -->
 <?php if (isset($_GET['msg'])): ?>
     <?php
     $alertasCrono = [
@@ -543,7 +476,6 @@ include '../Includes/sidebar.php';
     <?php endif; ?>
 <?php endif; ?>
 
-<!-- TIRA SEMANAL DE 7 DÍAS -->
 <div class="card shadow-sm border-0 rounded-4 mb-4 bg-body-tertiary">
     <div class="card-body p-3">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
@@ -588,13 +520,10 @@ include '../Includes/sidebar.php';
     </div>
 </div>
 
-<!-- CUERPO PRINCIPAL: AGENDA DEL DÍA + PRÓXIMOS EVENTOS -->
 <div class="row g-4 align-items-start">
     <div class="col-lg-8">
         <div class="d-flex justify-content-between align-items-center mb-3">
-            <h5 class="fw-bold mb-0">
-                <i class="bi bi-list-task me-2 text-primary"></i>Agenda: <?= htmlspecialchars($fechaBonita) ?>
-            </h5>
+            <h5 class="fw-bold mb-0"><i class="bi bi-list-task me-2 text-primary"></i>Agenda: <?= htmlspecialchars($fechaBonita) ?></h5>
             <span class="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill px-3 py-1">
                 <?= count($eventos) ?> <?= count($eventos) === 1 ? 'actividad' : 'actividades' ?>
             </span>
@@ -666,7 +595,6 @@ include '../Includes/sidebar.php';
                             <p class="text-muted small mb-3" style="white-space: pre-line;"><?= htmlspecialchars($ev['descripcion']) ?></p>
                         <?php endif; ?>
 
-                        <!-- Participantes vinculados con su rol individual -->
                         <div class="pt-2 border-top">
                             <div class="small fw-bold text-secondary mb-2">
                                 <i class="bi bi-people-fill me-1 text-primary"></i>Personal Convocado (<?= count($participantes) ?>):
@@ -690,7 +618,6 @@ include '../Includes/sidebar.php';
                             <?php endif; ?>
                         </div>
 
-                        <!-- Documentos vinculados al evento -->
                         <?php if (!empty($docsEv)): ?>
                         <div class="pt-2 mt-2 border-top">
                             <div class="small fw-bold text-secondary mb-1">
@@ -698,8 +625,8 @@ include '../Includes/sidebar.php';
                             </div>
                             <div class="d-flex flex-wrap gap-1">
                                 <?php foreach ($docsEv as $doc): ?>
-                                    <a href="<?= $verDocumentos ? ('documentos.php?q=' . urlencode($doc['codigo_archivo'])) : htmlspecialchars($doc['ruta_archivo']) ?>"
-                                       <?= $verDocumentos ? '' : 'target="_blank" rel="noopener noreferrer"' ?>
+                                    <a href="../PHP/descargar.php?id=<?= (int)$doc['documento_id'] ?>&inline=1"
+                                       target="_blank" rel="noopener noreferrer"
                                        class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle text-decoration-none rounded-pill px-2 py-1">
                                         <i class="bi bi-file-earmark-text me-1"></i>[<?= htmlspecialchars($doc['clave']) ?>] <?= htmlspecialchars($doc['nombre_original']) ?>
                                     </a>
@@ -727,7 +654,6 @@ include '../Includes/sidebar.php';
         <?php endif; ?>
     </div>
 
-    <!-- COLUMNA DERECHA: PRÓXIMOS EVENTOS -->
     <div class="col-lg-4">
         <div class="card border-0 shadow-sm rounded-4">
             <div class="card-header bg-transparent border-0 pt-3 pb-2">
@@ -762,7 +688,6 @@ include '../Includes/sidebar.php';
     </div>
 </div>
 
-<!-- MODAL: CREAR / EDITAR ACTIVIDAD CON ROLES INDIVIDUALES -->
 <?php if ($puedeCrear || $puedeEditar): ?>
 <div class="modal fade" id="modalRegistro" tabindex="-1">
     <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
@@ -801,7 +726,6 @@ include '../Includes/sidebar.php';
                     <textarea name="descripcion" id="crono_descripcion" class="form-control shadow-sm" rows="2" placeholder="Puntos a tratar, lugar o indicaciones..."></textarea>
                 </div>
 
-                <!-- GESTOR DE PARTICIPANTES CON ROL INDIVIDUAL + ROLES RÁPIDOS -->
                 <div class="card border-0 shadow-sm">
                     <div class="card-body">
                         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 pb-2 border-bottom">
@@ -827,7 +751,6 @@ include '../Includes/sidebar.php';
                         </div>
 
                         <div class="row g-3">
-                            <!-- COLUMNA IZQUIERDA: BUSCAR Y AÑADIR TRABAJADORES -->
                             <div class="col-lg-5">
                                 <label class="form-label small fw-bold text-secondary mb-1">1. Seleccionar Trabajadores</label>
                                 <div class="row g-1 mb-2">
@@ -847,7 +770,6 @@ include '../Includes/sidebar.php';
                                 <div class="list-group crono-picker-box border rounded-3 bg-body" id="cronoListaDisponibles"></div>
                             </div>
 
-                            <!-- COLUMNA DERECHA: CONVOCADOS CON SU ROL INDIVIDUAL -->
                             <div class="col-lg-7">
                                 <div class="d-flex justify-content-between align-items-center mb-1">
                                     <label class="form-label small fw-bold text-success mb-0">
@@ -869,7 +791,6 @@ include '../Includes/sidebar.php';
     </div>
 </div>
 
-<!-- MODAL SECUNDARIO: CREAR / GESTIONAR ROLES RÁPIDOS DE PARTICIPACIÓN -->
 <div class="modal fade" id="modalQuickAddRol" tabindex="-1" style="z-index: 1065;">
     <div class="modal-dialog modal-dialog-centered modal-sm">
         <div class="modal-content border-0 shadow-lg">
@@ -1298,14 +1219,12 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('cronoFiltroPart')?.addEventListener('input', renderizarDisponiblesCronograma);
     document.getElementById('cronoFiltroCat')?.addEventListener('change', renderizarDisponiblesCronograma);
 
-    // Mantener scroll del modal principal al cerrar el modal secundario de rol rápido
     document.getElementById('modalQuickAddRol')?.addEventListener('hidden.bs.modal', () => {
         if (document.getElementById('modalRegistro')?.classList.contains('show')) {
             document.body.classList.add('modal-open');
         }
     });
 
-    // Reconstruir filas si footer.php restauró un borrador guardado con participantes_json
     document.getElementById('modalRegistro')?.addEventListener('shown.bs.modal', () => {
         setTimeout(() => {
             const inpJson = document.getElementById('crono_participantes_json');

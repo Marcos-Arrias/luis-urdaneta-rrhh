@@ -58,8 +58,8 @@ if ($verAlgunPersonal) {
         SELECT p.estado_laboral, COUNT(DISTINCT p.id) AS total
         FROM personal p
         INNER JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-        INNER JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
-        WHERE c.tipo_personal_id IN ($phTipos)
+        INNER JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+        WHERE c.cat_tipo_personal_id IN ($phTipos)
         GROUP BY p.estado_laboral
     ");
     $stmtEst->execute($tiposPermitidos);
@@ -86,14 +86,14 @@ if ($verAlgunPersonal) {
     $phTipos = implode(',', array_fill(0, count($tiposPermitidos), '?'));
     $stmtCumple = $pdo->prepare("
         SELECT p.id, p.nombres, p.apellidos, p.fecha_nacimiento, DAY(p.fecha_nacimiento) as dia,
-               MAX(c.nombre) as cargo, MAX(c.tipo_personal_id) as tipo_personal_id
+               MAX(c.nombre) as cargo, MAX(c.cat_tipo_personal_id) as tipo_personal_id
         FROM personal p
         INNER JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-        INNER JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
+        INNER JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
         WHERE p.fecha_nacimiento IS NOT NULL 
           AND MONTH(p.fecha_nacimiento) = MONTH(CURDATE())
           AND p.estado_laboral = 'Activo'
-          AND c.tipo_personal_id IN ($phTipos)
+          AND c.cat_tipo_personal_id IN ($phTipos)
         GROUP BY p.id, p.nombres, p.apellidos, p.fecha_nacimiento
         ORDER BY DAY(p.fecha_nacimiento) ASC
     ");

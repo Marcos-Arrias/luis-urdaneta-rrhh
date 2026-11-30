@@ -71,7 +71,7 @@ function editarRegistro(btn) {
         setVal("nombres", d.nombres);
         setVal("apellidos", d.apellidos);
         setVal("telefono", d.telefono || "");
-        setVal("cargo_area_id", d.cargo_area_id);
+        setVal("cargo_area_id", d.cat_cargo_area_id || d.cargo_area_id || "");
         setVal("estado_laboral", d.estado_laboral);
         setVal("fecha_ingreso", d.fecha_ingreso);
 
@@ -109,7 +109,7 @@ function editarRegistro(btn) {
 }
 
 // ==========================================
-// 3. VER EXPEDIENTE EN OFFCANVAS (DOM SEGURO)
+// 3. VER EXPEDIENTE EN OFFCANVAS (GALERÍA CIFRADA VIA descargar.php)
 // ==========================================
 function verDetallesExtra(btn) {
     try {
@@ -221,7 +221,7 @@ async function guardarCargoModal() {
         formData.append('csrf_token', window.CSRF_TOKEN || '');
         formData.append('nombre', nombre);
         formData.append('descripcion', descripcion);
-        formData.append('tipo_personal_id', tipoId);
+        formData.append('cat_tipo_personal_id', tipoId);
 
         let response = await fetch('../PHP/ajax_agregar_cargo.php', {
             method: 'POST',

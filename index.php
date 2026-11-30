@@ -22,8 +22,8 @@ try {
     $stmtC = $pdo->query("
         SELECT t.id, COUNT(DISTINCT p.id) AS total
         FROM cat_tipos_personal t
-        LEFT JOIN cat_cargos_areas c ON t.id = c.tipo_personal_id
-        LEFT JOIN personal_cargos pc ON c.id = pc.cargo_area_id AND pc.estado_cargo = 'Vigente'
+        LEFT JOIN cat_cargos_areas c ON t.id = c.cat_tipo_personal_id
+        LEFT JOIN personal_cargos pc ON c.id = pc.cat_cargo_area_id AND pc.estado_cargo = 'Vigente'
         LEFT JOIN personal p ON pc.personal_id = p.id AND p.estado_laboral = 'Activo'
         GROUP BY t.id
     ");

@@ -463,3 +463,6 @@ body.custom-accent .bg-primary-subtle {
     background-color: rgba(var(--accent-rgb), 0.14) !important;
 }
 
+.fw-black {
+    font-weight: 900 !important;
+}

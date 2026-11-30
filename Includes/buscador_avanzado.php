@@ -339,11 +339,13 @@ async function buscarEnNavbar(q) {
         if (total === 0) {
             html = '<div class="p-3 text-center small text-muted">No se encontraron coincidencias rápidas.</div>';
         }
-        html += `<button type="button" class="list-group-item list-group-item-action text-center bg-primary-subtle text-primary fw-bold py-2" onclick="abrirModalBusquedaAvanzada('${escHtml(q)}')">
-            <i class="bi bi-sliders me-1"></i> Ver todos con Filtros Avanzados
-        </button>`;
-
         navDrop.innerHTML = html;
+        const btnAdv = document.createElement('button');
+        btnAdv.type = 'button';
+        btnAdv.className = 'list-group-item list-group-item-action text-center bg-primary-subtle text-primary fw-bold py-2';
+        btnAdv.innerHTML = '<i class="bi bi-sliders me-1"></i> Ver todos con Filtros Avanzados';
+        btnAdv.addEventListener('click', () => abrirModalBusquedaAvanzada(q));
+        navDrop.appendChild(btnAdv);
     } catch (err) {
         navDrop.innerHTML = '<div class="p-3 text-danger small">Error de conexión.</div>';
     }

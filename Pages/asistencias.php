@@ -388,8 +388,8 @@ $asistencias = $pdo->prepare("
     FROM asistencias a 
     JOIN personal p ON a.personal_id = p.id
     LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-    LEFT JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
-    LEFT JOIN cat_tipos_personal t ON c.tipo_personal_id = t.id
+    LEFT JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+    LEFT JOIN cat_tipos_personal t ON c.cat_tipo_personal_id = t.id
     WHERE a.fecha = ? 
     GROUP BY a.id, a.personal_id, a.fecha, a.hora_entrada, a.hora_salida, a.estado_asistencia, a.cierre_automatico, a.observaciones, p.nombres, p.apellidos, p.cedula
     ORDER BY a.id DESC
@@ -967,6 +967,14 @@ function cargarEdicionAsistencia(d) {
     const tipoVal = (d.tipo_personal && dataPersonal[d.tipo_personal]) ? d.tipo_personal : (Object.keys(dataPersonal)[0] || '');
     tipoSel.value = tipoVal;
     cargarPersonal(d.personal_id);
+
+    const selPers = document.getElementById('select_persona');
+    if (selPers && String(selPers.value) !== String(d.personal_id)) {
+        selPers.disabled = false;
+        const optTemp = new Option(`${d.apellidos}, ${d.nombres} (No activo)`, String(d.personal_id), true, true);
+        selPers.add(optTemp);
+        selPers.value = String(d.personal_id);
+    }
 
     bootstrap.Modal.getOrCreateInstance(document.getElementById('modalRegistro')).show();
 }

@@ -19,7 +19,6 @@ if (!in_array($formato, $formatosPermitidos, true)) {
     die("Formato de exportación inválido.");
 }
 
-// Verificar categorías de personal autorizadas por RBAC
 $tiposPermitidos = obtenerTiposPersonalPermitidos($pdo, $uid, 'LEER');
 if (empty($tiposPermitidos)) {
     http_response_code(403);
@@ -50,11 +49,11 @@ $sql = "
            cb.nombre as banco_nomina, pda.cuenta_bancaria
     FROM personal p 
     JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-    JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id 
-    JOIN cat_tipos_personal t ON c.tipo_personal_id = t.id 
+    JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id 
+    JOIN cat_tipos_personal t ON c.cat_tipo_personal_id = t.id 
     LEFT JOIN personal_datos_adicionales pda ON p.id = pda.personal_id
-    LEFT JOIN cat_cargos_nominales ccn ON pda.cargo_nominal_id = ccn.id
-    LEFT JOIN cat_bancos cb ON pda.banco_id = cb.id
+    LEFT JOIN cat_cargos_nominales ccn ON pda.cat_cargo_nominal_id = ccn.id
+    LEFT JOIN cat_bancos cb ON pda.cat_banco_id = cb.id
     WHERE t.id IN ($phTipos)
     ORDER BY t.id ASC, p.apellidos ASC
 ";
@@ -119,7 +118,7 @@ if ($formato === 'jpg') { ?>
     <?php exit;
 }
 
-// 2. EXCEL (.XLS) - PROTEGIDO CONTRA INYECCIÓN DE FÓRMULAS
+// 2. EXCEL (.XLS)
 elseif ($formato === 'excel') {
     header("X-Content-Type-Options: nosniff");
     header("Content-Type: application/vnd.ms-excel; charset=utf-8");
@@ -151,7 +150,7 @@ elseif ($formato === 'excel') {
     <?php exit;
 }
 
-// 3. CSV - PROTEGIDO CONTRA INYECCIÓN DE FÓRMULAS
+// 3. CSV
 elseif ($formato === 'csv') {
     header("X-Content-Type-Options: nosniff");
     header("Content-Type: text/csv; charset=utf-8");
@@ -248,28 +247,28 @@ elseif ($formato === 'json') {
     
     $queryCompleta = "
         SELECT p.cedula, p.nombres, p.apellidos, p.fecha_nacimiento, p.fecha_ingreso, p.estado_laboral,
-               pc.cargo_area_id, c.nombre as cargo_nombre, t.nombre as tipo_personal,
+               pc.cat_cargo_area_id, c.nombre as cargo_nombre, t.nombre as tipo_personal,
                (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Teléfono Personal' LIMIT 1) as telefono,
                (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Email' LIMIT 1) as correo_electronico,
                (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto IN ('Dirección Habitación','Dirección') LIMIT 1) as direccion_habitacion,
                cb.nombre as banco_nomina, cd.nombre as dependencia, cd.codigo as codigo_dependencia,
                ccn.denominacion as cargo_nominal, ccn.codigo as codigo_cargo,
                cm.nombre as municipio, cp.nombre as parroquia,
-               (SELECT GROUP_CONCAT(cp_pat.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_pat ON psp.patologia_id = cp_pat.id WHERE psp.personal_id = p.id AND cp_pat.tipo = 'Enfermedad Crónica') as patologias,
-               (SELECT GROUP_CONCAT(cp_ale.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_ale ON psp.patologia_id = cp_ale.id WHERE psp.personal_id = p.id AND cp_ale.tipo = 'Alergia') as alergias_medicas,
-               (SELECT GROUP_CONCAT(cp_con.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_con ON psp.patologia_id = cp_con.id WHERE psp.personal_id = p.id AND cp_con.tipo = 'Condición Especial') as condiciones_especiales,
+               (SELECT GROUP_CONCAT(cp_pat.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_pat ON psp.cat_patologia_id = cp_pat.id WHERE psp.personal_id = p.id AND cp_pat.tipo = 'Enfermedad Crónica') as patologias,
+               (SELECT GROUP_CONCAT(cp_ale.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_ale ON psp.cat_patologia_id = cp_ale.id WHERE psp.personal_id = p.id AND cp_ale.tipo = 'Alergia') as alergias_medicas,
+               (SELECT GROUP_CONCAT(cp_con.nombre SEPARATOR ', ') FROM personal_salud_patologias psp JOIN cat_patologias cp_con ON psp.cat_patologia_id = cp_con.id WHERE psp.personal_id = p.id AND cp_con.tipo = 'Condición Especial') as condiciones_especiales,
                (SELECT GROUP_CONCAT(DISTINCT NULLIF(psp.medicamento_permanente, '') SEPARATOR ', ') FROM personal_salud_patologias psp WHERE psp.personal_id = p.id) as medicamentos_permanentes,
                pda.*
         FROM personal p
         JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-        JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
-        JOIN cat_tipos_personal t ON c.tipo_personal_id = t.id
+        JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+        JOIN cat_tipos_personal t ON c.cat_tipo_personal_id = t.id
         LEFT JOIN personal_datos_adicionales pda ON p.id = pda.personal_id
-        LEFT JOIN cat_bancos cb ON pda.banco_id = cb.id
-        LEFT JOIN cat_dependencias cd ON pda.dependencia_id = cd.id
-        LEFT JOIN cat_cargos_nominales ccn ON pda.cargo_nominal_id = ccn.id
-        LEFT JOIN cat_parroquias cp ON pda.parroquia_id = cp.id
-        LEFT JOIN cat_municipios cm ON cp.municipio_id = cm.id
+        LEFT JOIN cat_bancos cb ON pda.cat_banco_id = cb.id
+        LEFT JOIN cat_dependencias cd ON pda.cat_dependencia_id = cd.id
+        LEFT JOIN cat_cargos_nominales ccn ON pda.cat_cargo_nominal_id = ccn.id
+        LEFT JOIN cat_parroquias cp ON pda.cat_parroquia_id = cp.id
+        LEFT JOIN cat_municipios cm ON cp.cat_municipio_id = cm.id
         WHERE t.id IN ($phTipos)
     ";
     

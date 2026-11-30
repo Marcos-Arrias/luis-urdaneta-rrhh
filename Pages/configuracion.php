@@ -17,7 +17,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['accion'])) {
             die("Acceso denegado (HTTP 403): Sin permiso para crear cargos.");
         }
         $nombre  = substr(trim($_POST['nombre'] ?? ''), 0, 100);
-        $tipo_id = intval($_POST['tipo_personal_id'] ?? 0);
+        $tipo_id = intval($_POST['tipo_personal_id'] ?? $_POST['cat_tipo_personal_id'] ?? 0);
         $desc    = substr(trim($_POST['descripcion'] ?? 'Cátedra / Función institucional.'), 0, 255);
 
         if ($nombre !== '' && $tipo_id > 0) {
@@ -25,7 +25,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['accion'])) {
                 $chkTipo = $pdo->prepare("SELECT id FROM cat_tipos_personal WHERE id = ? LIMIT 1");
                 $chkTipo->execute([$tipo_id]);
                 if ($chkTipo->fetchColumn()) {
-                    $chkDup = $pdo->prepare("SELECT id FROM cat_cargos_areas WHERE tipo_personal_id = ? AND LOWER(nombre) = LOWER(?) LIMIT 1");
+                    $chkDup = $pdo->prepare("SELECT id FROM cat_cargos_areas WHERE cat_tipo_personal_id = ? AND LOWER(nombre) = LOWER(?) LIMIT 1");
                     $chkDup->execute([$tipo_id, $nombre]);
                     if ($chkDup->fetchColumn()) {
                         header("Location: configuracion.php?msg=cargo_duplicado#cargos");
@@ -33,7 +33,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['accion'])) {
                     }
 
                     $pdo->beginTransaction();
-                    $stmt = $pdo->prepare("INSERT INTO cat_cargos_areas (tipo_personal_id, nombre, descripcion) VALUES (?, ?, ?)");
+                    $stmt = $pdo->prepare("INSERT INTO cat_cargos_areas (cat_tipo_personal_id, nombre, descripcion) VALUES (?, ?, ?)");
                     $stmt->execute([$tipo_id, $nombre, $desc]);
                     registrarHistorial($pdo, 'Catálogos', 'CREAR', "Creó el cargo: $nombre", $pdo->lastInsertId());
                     $pdo->commit();
@@ -76,9 +76,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['accion'])) {
 
 $cargos = $pdo->query("
     SELECT c.*, t.nombre as tipo,
-           (SELECT COUNT(*) FROM personal_cargos pc WHERE pc.cargo_area_id = c.id AND pc.estado_cargo = 'Vigente') as total_asignados
+           (SELECT COUNT(*) FROM personal_cargos pc WHERE pc.cat_cargo_area_id = c.id AND pc.estado_cargo = 'Vigente') as total_asignados
     FROM cat_cargos_areas c 
-    JOIN cat_tipos_personal t ON c.tipo_personal_id = t.id 
+    JOIN cat_tipos_personal t ON c.cat_tipo_personal_id = t.id 
     ORDER BY t.id ASC, c.nombre ASC
 ")->fetchAll();
 
@@ -583,7 +583,7 @@ include '../Includes/sidebar.php';
                             <strong><i class="bi bi-shield-check me-1"></i> Guardado Organizado:</strong>
                             <ul class="mb-0 ps-3 mt-1">
                                 <li>Formatos permitidos: <code>JPG, PNG, PDF, WEBP, DOC, DOCX, XLS, XLSX</code>.</li>
-                                <li>Se almacena en la carpeta <code>documentos/</code> y aparece automáticamente en el Archivo Digital.</li>
+                                <li>Se cifra en la carpeta <code>documentos/</code> y aparece automáticamente en el Archivo Digital.</li>
                             </ul>
                         </div>
                         <form action="../PHP/importar.php" method="POST" enctype="multipart/form-data">

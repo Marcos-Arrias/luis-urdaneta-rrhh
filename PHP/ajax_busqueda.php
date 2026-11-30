@@ -17,7 +17,6 @@ $qSoloNumeros = preg_replace('/[^0-9]/', '', $q);
 $like = '%' . $q . '%';
 $likeNum = !empty($qSoloNumeros) ? '%' . $qSoloNumeros . '%' : $like;
 
-// Obtener exactamente qué tipos de personal (1=Docente, 2=Admin, 3=Obrero) puede leer el rol
 $tiposPermitidos = obtenerTiposPersonalPermitidos($pdo, $uid, 'LEER');
 
 // MODO 1: SELECTOR IMPORTABLE DE TRABAJADORES
@@ -41,10 +40,10 @@ if ($modo === 'selector_personal') {
                MAX(c.nombre) as cargo, MAX(t.id) as tipo_id, MAX(t.nombre) as tipo_nombre
         FROM personal p
         INNER JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-        INNER JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
-        INNER JOIN cat_tipos_personal t ON c.tipo_personal_id = t.id
+        INNER JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+        INNER JOIN cat_tipos_personal t ON c.cat_tipo_personal_id = t.id
         LEFT JOIN personal_datos_adicionales pda ON p.id = pda.personal_id
-        LEFT JOIN cat_cargos_nominales ccn ON pda.cargo_nominal_id = ccn.id
+        LEFT JOIN cat_cargos_nominales ccn ON pda.cat_cargo_nominal_id = ccn.id
         WHERE t.id IN ($phTipos)
     ";
     $params = $tiposPermitidos;
@@ -89,7 +88,7 @@ $resultados = [
 
 $limit = ($tabla === 'todos') ? 6 : 25;
 
-// 1. PERSONAL (solo categorías permitidas por RBAC)
+// 1. PERSONAL
 if (($tabla === 'todos' || $tabla === 'personal') && !empty($tiposPermitidos)) {
     $f_tipo   = intval($_GET['p_tipo'] ?? 0);
     $f_estado = trim($_GET['p_estado'] ?? '');
@@ -104,15 +103,15 @@ if (($tabla === 'todos' || $tabla === 'personal') && !empty($tiposPermitidos)) {
                    (SELECT valor FROM personal_contactos WHERE personal_id = p.id AND tipo_contacto = 'Teléfono Personal' LIMIT 1) as telefono
             FROM personal p
             INNER JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-            INNER JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
-            INNER JOIN cat_tipos_personal t ON c.tipo_personal_id = t.id
+            INNER JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
+            INNER JOIN cat_tipos_personal t ON c.cat_tipo_personal_id = t.id
             LEFT JOIN personal_datos_adicionales pda ON p.id = pda.personal_id
-            LEFT JOIN cat_cargos_nominales ccn ON pda.cargo_nominal_id = ccn.id
-            LEFT JOIN cat_parroquias cp ON pda.parroquia_id = cp.id
-            LEFT JOIN cat_municipios cm ON cp.municipio_id = cm.id
+            LEFT JOIN cat_cargos_nominales ccn ON pda.cat_cargo_nominal_id = ccn.id
+            LEFT JOIN cat_parroquias cp ON pda.cat_parroquia_id = cp.id
+            LEFT JOIN cat_municipios cm ON cp.cat_municipio_id = cm.id
             LEFT JOIN personal_contactos pcon ON p.id = pcon.personal_id
             LEFT JOIN personal_salud_patologias psp ON p.id = psp.personal_id
-            LEFT JOIN cat_patologias cpat ON psp.patologia_id = cpat.id
+            LEFT JOIN cat_patologias cpat ON psp.cat_patologia_id = cpat.id
             WHERE t.id IN ($phTipos)
         ";
         $params = $tiposPermitidos;
@@ -147,7 +146,7 @@ if (($tabla === 'todos' || $tabla === 'personal') && !empty($tiposPermitidos)) {
     }
 }
 
-// 2. DOCUMENTOS
+// 2. DOCUMENTOS (ARCO EXCLUSIVO)
 if (($tabla === 'todos' || $tabla === 'documentos') && tienePermisoVista($pdo, $uid, '/Pages/documentos.php', 'LEER')) {
     $f_doc_tipo = intval($_GET['d_tipo'] ?? 0);
     $f_doc_ent = trim($_GET['d_entidad'] ?? '');
@@ -157,17 +156,17 @@ if (($tabla === 'todos' || $tabla === 'documentos') && tienePermisoVista($pdo, $
                td.clave as tipo_clave, td.nombre as tipo_nombre,
                GROUP_CONCAT(DISTINCT 
                    CASE 
-                       WHEN de.tabla_destino = 'personal' THEN CONCAT('👤 ', p.apellidos, ', ', p.nombres)
-                       WHEN de.tabla_destino = 'cronograma_eventos' THEN CONCAT('📅 ', ce.titulo)
-                       WHEN de.tabla_destino = 'institucional' THEN '🏛️ Documento General'
-                       ELSE de.tabla_destino
+                       WHEN de.personal_id IS NOT NULL THEN CONCAT('👤 ', p.apellidos, ', ', p.nombres)
+                       WHEN de.cronograma_evento_id IS NOT NULL THEN CONCAT('📅 ', ce.titulo)
+                       WHEN de.es_institucional = 1 THEN '🏛️ Documento General'
+                       ELSE ''
                    END SEPARATOR ' | '
                ) as vinculos_txt
         FROM documentos d
-        JOIN cat_tipos_documentos td ON d.tipo_documento_id = td.id
+        JOIN cat_tipos_documentos td ON d.cat_tipo_documento_id = td.id
         LEFT JOIN documentos_enlaces de ON d.id = de.documento_id
-        LEFT JOIN personal p ON de.tabla_destino = 'personal' AND de.registro_id = p.id
-        LEFT JOIN cronograma_eventos ce ON de.tabla_destino = 'cronograma_eventos' AND de.registro_id = ce.id
+        LEFT JOIN personal p ON de.personal_id = p.id
+        LEFT JOIN cronograma_eventos ce ON de.cronograma_evento_id = ce.id
         WHERE 1=1
     ";
     $params = [];
@@ -182,7 +181,10 @@ if (($tabla === 'todos' || $tabla === 'documentos') && tienePermisoVista($pdo, $
     }
 
     if ($f_doc_tipo > 0) { $sql .= " AND td.id = ?"; $params[] = $f_doc_tipo; }
-    if ($f_doc_ent !== '') { $sql .= " AND de.tabla_destino = ?"; $params[] = $f_doc_ent; }
+    if ($f_doc_ent === 'personal') { $sql .= " AND de.personal_id IS NOT NULL"; }
+    elseif ($f_doc_ent === 'cronograma_eventos') { $sql .= " AND de.cronograma_evento_id IS NOT NULL"; }
+    elseif ($f_doc_ent === 'institucional') { $sql .= " AND de.es_institucional = 1"; }
+    elseif ($f_doc_ent === 'asistencias') { $sql .= " AND de.asistencia_id IS NOT NULL"; }
 
     $sql .= " GROUP BY d.id, d.codigo_archivo, d.nombre_original, d.ruta_archivo, d.mime_type, d.fecha_subida, td.clave, td.nombre ORDER BY d.fecha_subida DESC LIMIT $limit";
     $stmt = $pdo->prepare($sql);
@@ -234,7 +236,7 @@ if (($tabla === 'todos' || $tabla === 'horarios') && tienePermisoVista($pdo, $ui
         FROM horarios_laborales h
         JOIN personal p ON h.personal_id = p.id
         LEFT JOIN personal_cargos pc ON p.id = pc.personal_id AND pc.estado_cargo = 'Vigente'
-        LEFT JOIN cat_cargos_areas c ON pc.cargo_area_id = c.id
+        LEFT JOIN cat_cargos_areas c ON pc.cat_cargo_area_id = c.id
         WHERE 1=1
     ";
     $params = [];
@@ -264,7 +266,7 @@ if (($tabla === 'todos' || $tabla === 'cronograma') && tienePermisoVista($pdo, $
         SELECT e.id, e.fecha, e.hora_inicio, e.hora_fin, e.titulo, e.descripcion,
                GROUP_CONCAT(DISTINCT CONCAT(p.apellidos, ' ', p.nombres) SEPARATOR ', ') as participantes
         FROM cronograma_eventos e
-        LEFT JOIN cronograma_participantes cp ON e.id = cp.evento_id
+        LEFT JOIN cronograma_participantes cp ON e.id = cp.cronograma_evento_id
         LEFT JOIN personal p ON cp.personal_id = p.id
         WHERE 1=1
     ";
