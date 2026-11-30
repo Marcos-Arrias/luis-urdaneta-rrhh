@@ -12,7 +12,7 @@ SET time_zone = "-04:00";
 START TRANSACTION;
 
 -- -------------------------------------------------------------------------
--- 1. SUBSISTEMA OBLIGATORIO RBAC JERÁRQUICO Y AUDITORÍA (9 TABLAS)
+-- 1. SUBSISTEMA OBLIGATORIO RBAC JERÁRQUICO Y AUDITORÍA (9 TABLAS + SESIONES)
 -- -------------------------------------------------------------------------
 
 CREATE TABLE `usuario` (
@@ -91,6 +91,7 @@ CREATE TABLE `auditoria_logs` (
   `registro_id` INT NULL,
   `detalle` VARCHAR(255) DEFAULT NULL,
   `fecha_hora` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY `idx_aud_fecha` (`fecha_hora`),
   CONSTRAINT `fk_aud_usuario` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -102,11 +103,20 @@ CREATE TABLE `sesiones_usuarios` (
   `dispositivo_agente` TEXT NULL,
   `fecha_inicio` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   `fecha_expiracion` TIMESTAMP NULL,
+  KEY `idx_ses_usr_tok` (`usuario_id`, `token`(64)),
   CONSTRAINT `fk_ses_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE `configuracion_sistema` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `clave` VARCHAR(60) NOT NULL UNIQUE,
+  `valor` VARCHAR(255) NOT NULL,
+  `descripcion` VARCHAR(255) DEFAULT NULL,
+  `actualizado_en` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- -------------------------------------------------------------------------
--- 2. CATÁLOGOS DE NEGOCIO NORMALIZADOS (9 TABLAS)
+-- 2. CATÁLOGOS DE NEGOCIO NORMALIZADOS (10 TABLAS)
 -- -------------------------------------------------------------------------
 
 CREATE TABLE `cat_municipios` (
@@ -166,8 +176,15 @@ CREATE TABLE `cat_tipos_documentos` (
   `nombre` VARCHAR(60) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE `cat_roles_participacion` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `nombre` VARCHAR(60) NOT NULL UNIQUE,
+  `color_badge` VARCHAR(20) NOT NULL DEFAULT 'secondary',
+  `es_sistema` TINYINT(1) NOT NULL DEFAULT 0
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- -------------------------------------------------------------------------
--- 3. ENTIDADES DE NEGOCIO RRHH 3FN (12 TABLAS)
+-- 3. ENTIDADES DE NEGOCIO RRHH 3FN (12 TABLAS + ÍNDICES OPTIMIZADOS)
 -- -------------------------------------------------------------------------
 
 CREATE TABLE `personal` (
@@ -178,7 +195,8 @@ CREATE TABLE `personal` (
   `fecha_nacimiento` DATE DEFAULT NULL,
   `fecha_ingreso` DATE NOT NULL,
   `estado_laboral` ENUM('Activo','Permiso','Reposo','Inactivo','Jubilado') DEFAULT 'Activo',
-  `fecha_registro` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  `fecha_registro` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  KEY `idx_pers_est_ape` (`estado_laboral`, `apellidos`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE `personal_cargos` (
@@ -270,6 +288,7 @@ CREATE TABLE `asistencias` (
   `cierre_automatico` TINYINT(1) NOT NULL DEFAULT 0,
   `observaciones` VARCHAR(255) DEFAULT NULL,
   UNIQUE KEY `asistencia_unica` (`personal_id`, `fecha`),
+  KEY `idx_asis_fecha_est` (`fecha`, `estado_asistencia`),
   CONSTRAINT `fk_asis_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -292,6 +311,7 @@ CREATE TABLE `cronograma_eventos` (
   `titulo` VARCHAR(150) NOT NULL,
   `descripcion` TEXT DEFAULT NULL,
   `usuario_id` INT NULL,
+  KEY `idx_crono_fecha_hora` (`fecha`, `hora_inicio`),
   CONSTRAINT `fk_crono_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -299,7 +319,7 @@ CREATE TABLE `cronograma_participantes` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `evento_id` INT NOT NULL,
   `personal_id` INT NOT NULL,
-  `rol_participacion` ENUM('Organizador','Ponente','Asistente','Apoyo') DEFAULT 'Asistente',
+  `rol_participacion` VARCHAR(60) NOT NULL DEFAULT 'Asistente',
   UNIQUE KEY `uk_ep` (`evento_id`, `personal_id`),
   CONSTRAINT `fk_cp_ev` FOREIGN KEY (`evento_id`) REFERENCES `cronograma_eventos`(`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_cp_pers` FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE
@@ -316,8 +336,13 @@ CREATE TABLE `organigrama_jerarquia` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- -------------------------------------------------------------------------
--- 4. POBLADO DE CATÁLOGOS BASE
+-- 4. POBLADO DE CATÁLOGOS BASE Y PARÁMETROS DEL SISTEMA
 -- -------------------------------------------------------------------------
+
+INSERT INTO `configuracion_sistema` (`clave`, `valor`, `descripcion`) VALUES
+('hora_inicio_jornada', '07:00:00', 'Hora oficial de inicio de la jornada laboral'),
+('hora_fin_jornada', '18:00:00', 'Hora oficial de cierre automático de la jornada laboral'),
+('dias_cierre_jornada', '1,2,3,4,5', 'Días aplicables para el cierre automático (1=Lun .. 7=Dom)');
 
 INSERT INTO `cat_municipios` (`id`, `nombre`) VALUES
 (1, 'Maracaibo'), (2, 'San Francisco');
@@ -345,12 +370,12 @@ INSERT INTO `cat_bancos` (`id`, `codigo`, `nombre`) VALUES
 INSERT INTO `cat_tipos_personal` (`id`, `nombre`) VALUES
 (1, 'Docente'), (2, 'Administrativo'), (3, 'Obrero');
 
-INSERT INTO `cat_cargos_areas` (`id`, `tipo_personal_id`, `nombre`, `descripcion`) VALUES
-(1, 1, 'Biología', 'Cátedra de Ciencias Naturales'),
-(2, 1, 'Matemáticas', 'Cátedra de Ciencias Exactas'),
-(3, 2, 'Director/a', 'Dirección e Inspección del Plantel'),
-(4, 2, 'Secretaria', 'Atención y Control de Expedientes'),
-(5, 3, 'Mantenimiento General', 'Mantenimiento de Planta Física');
+INSERT INTO `cat_cargos_areas` (`tipo_personal_id`, `nombre`, `descripcion`) VALUES
+(1, 'Biología', 'Cátedra de Ciencias Naturales'),
+(1, 'Matemáticas', 'Cátedra de Ciencias Exactas'),
+(2, 'Director/a', 'Dirección e Inspección del Plantel'),
+(2, 'Secretaria', 'Atención y Control de Expedientes'),
+(3, 'Mantenimiento General', 'Mantenimiento de Planta Física');
 
 INSERT INTO `cat_patologias` (`id`, `tipo`, `nombre`) VALUES
 (1, 'Alergia', 'Penicilina'),
@@ -367,8 +392,14 @@ INSERT INTO `cat_tipos_documentos` (`id`, `clave`, `nombre`) VALUES
 (6, 'MEM', 'Memorándum o Acta Institucional'),
 (7, 'OTR', 'Otro Documento');
 
+INSERT INTO `cat_roles_participacion` (`nombre`, `color_badge`, `es_sistema`) VALUES
+('Organizador', 'primary', 1),
+('Ponente', 'info', 1),
+('Asistente', 'secondary', 1),
+('Apoyo', 'warning', 1);
+
 -- -------------------------------------------------------------------------
--- 5. POBLADO DE MATRIZ RBAC JERÁRQUICA (ROLES, MÓDULOS, VISTAS, PERMISOS)
+-- 5. POBLADO DE MATRIZ RBAC JERÁRQUICA (USUARIOS, ROLES, MÓDULOS, VISTAS, PERMISOS)
 -- -------------------------------------------------------------------------
 
 INSERT INTO `rol` (`id`, `nombre_rol`, `descripcion`) VALUES
@@ -403,6 +434,18 @@ INSERT INTO `permisos` (`id`, `nombre_permiso`, `descripcion`) VALUES
 (3, 'EDITAR',   'Modificar información existente'),
 (4, 'ELIMINAR', 'Borrar registros o archivos'),
 (5, 'EXPORTAR', 'Emitir reportes descargables');
+
+-- Cuentas base (PHP/connection.php convierte automáticamente __PENDING_BCRYPT__ en PASSWORD_BCRYPT real)
+-- Claves iniciales: admin -> admin123 | gestor -> gestor123 | operador -> operador123
+INSERT INTO `usuario` (`id`, `nombre`, `email`, `password_hash`, `activo`) VALUES
+(1, 'admin',    'admin@urdaneta.edu.ve',    '__PENDING_BCRYPT__', 1),
+(2, 'gestor',   'gestor@urdaneta.edu.ve',   '__PENDING_BCRYPT__', 1),
+(3, 'operador', 'operador@urdaneta.edu.ve', '__PENDING_BCRYPT__', 1);
+
+INSERT INTO `r_usuario_rol` (`usuario_id`, `rol_id`) VALUES
+(1, 1),
+(2, 2),
+(3, 3);
 
 INSERT INTO `r_modulo_rol` (`id`, `rol_id`, `modulo_id`, `habilitado`) VALUES
 (1, 1, 1, 1), (2, 1, 2, 1), (3, 1, 3, 1), -- SuperAdmin: Módulos 1, 2, 3
@@ -509,15 +552,15 @@ INSERT INTO `horarios_laborales` (`personal_id`, `dia_semana`, `hora_inicio`, `h
 (5, 'Jueves',    '07:00:00', '13:00:00', 'Mantenimiento General de Planta Física', 'bg-warning text-dark');
 
 INSERT INTO `cronograma_eventos` (`id`, `fecha`, `hora_inicio`, `hora_fin`, `titulo`, `descripcion`, `usuario_id`) VALUES
-(1, CURDATE(), '09:00:00', '10:30:00', 'Consejo Técnico Docente', 'Evaluación académica y organización de turnos del lapso.', NULL),
-(2, DATE_ADD(CURDATE(), INTERVAL 2 DAY), '14:00:00', '16:00:00', 'Actualización de Expedientes MPPE', 'Recepción de títulos y constancias médicas en Secretaría.', NULL);
+(1, CURDATE(), '09:00:00', '10:30:00', 'Consejo Técnico Docente', 'Evaluación académica y organización de turnos del lapso.', 1),
+(2, DATE_ADD(CURDATE(), INTERVAL 2 DAY), '14:00:00', '16:00:00', 'Actualización de Expedientes MPPE', 'Recepción de títulos y constancias médicas en Secretaría.', 1);
 
 INSERT INTO `cronograma_participantes` (`evento_id`, `personal_id`, `rol_participacion`) VALUES
 (1, 1, 'Organizador'),
-(1, 3, 'Asistente'),
+(1, 3, 'Ponente'),
 (1, 4, 'Asistente'),
 (2, 2, 'Organizador'),
-(2, 5, 'Asistente');
+(2, 5, 'Apoyo');
 
 INSERT INTO `asistencias` (`personal_id`, `fecha`, `hora_entrada`, `hora_salida`, `estado_asistencia`, `cierre_automatico`, `observaciones`) VALUES
 (1, CURDATE(), '07:15:00', NULL, 'Presente', 0, 'Entrada registrada'),
@@ -526,11 +569,10 @@ INSERT INTO `asistencias` (`personal_id`, `fecha`, `hora_entrada`, `hora_salida`
 (6, CURDATE(), NULL, NULL, 'Falta Justificada', 0, 'Reposo médico vigente');
 
 INSERT INTO `auditoria_logs` (`usuario_id`, `accion`, `tabla_afectada`, `registro_id`, `detalle`) VALUES
-(NULL, 'CREAR', 'personal', 1, 'Carga inicial de datos de prueba del plantel');
+(1, 'CREAR', 'personal', 1, 'Carga inicial de datos de prueba del plantel');
 
 -- -------------------------------------------------------------------------
--- 7. VISTAS SQL ANALÍTICAS (SE DEJA vw_documentos_resumen PARA QUE
---    PHP/connection.php GENERE AUTOMÁTICAMENTE LOS HASHES BCRYPT REALES)
+-- 7. VISTAS SQL ANALÍTICAS PARA EL DASHBOARD
 -- -------------------------------------------------------------------------
 
 CREATE OR REPLACE VIEW `vw_resumen_personal_categoria` AS
@@ -552,23 +594,47 @@ FROM asistencias
 WHERE fecha = CURDATE()
 GROUP BY estado_asistencia;
 
+CREATE OR REPLACE VIEW `vw_documentos_resumen` AS
+SELECT COUNT(*) AS total_documentos, COALESCE(SUM(tamano_bytes), 0) AS total_bytes
+FROM documentos;
+
 -- -------------------------------------------------------------------------
--- 8. PROCEDIMIENTO ALMACENADO Y EVENTO PROGRAMADO DE CIERRE DIARIO
+-- 8. PROCEDIMIENTO ALMACENADO DINÁMICO Y EVENTO PROGRAMADO DE CIERRE DIARIO
 -- -------------------------------------------------------------------------
 
 DELIMITER $$
 
 CREATE PROCEDURE `sp_cierre_diario_asistencias`(IN p_fecha DATE)
 BEGIN
-    UPDATE `asistencias`
-    SET `hora_salida` = '18:00:00',
-        `cierre_automatico` = 1,
-        `observaciones` = TRIM(CONCAT(IFNULL(`observaciones`, ''), ' [Salida cerrada automáticamente]'))
-    WHERE `fecha` = p_fecha
-      AND `hora_entrada` IS NOT NULL
-      AND `hora_salida` IS NULL;
+    DECLARE v_hora_cierre TIME DEFAULT '18:00:00';
+    DECLARE v_dias VARCHAR(60) DEFAULT '1,2,3,4,5';
+    DECLARE v_dia_iso INT DEFAULT (WEEKDAY(p_fecha) + 1);
+    DECLARE v_aplica TINYINT(1) DEFAULT 0;
 
-    IF DAYOFWEEK(p_fecha) BETWEEN 2 AND 6 THEN
+    SELECT CAST(COALESCE((SELECT `valor` FROM `configuracion_sistema` WHERE `clave` = 'hora_fin_jornada' LIMIT 1), '18:00:00') AS TIME)
+      INTO v_hora_cierre;
+    SELECT COALESCE((SELECT `valor` FROM `configuracion_sistema` WHERE `clave` = 'dias_cierre_jornada' LIMIT 1), '1,2,3,4,5')
+      INTO v_dias;
+
+    IF v_dias = 'todos' OR v_dias = '1,2,3,4,5,6,7' THEN
+        SET v_aplica = 1;
+    ELSEIF v_dias = 'lun_sab' AND v_dia_iso <= 6 THEN
+        SET v_aplica = 1;
+    ELSEIF v_dias = 'lun_vie' AND v_dia_iso <= 5 THEN
+        SET v_aplica = 1;
+    ELSEIF FIND_IN_SET(CAST(v_dia_iso AS CHAR), v_dias) > 0 THEN
+        SET v_aplica = 1;
+    END IF;
+
+    IF v_aplica = 1 THEN
+        UPDATE `asistencias`
+        SET `hora_salida` = v_hora_cierre,
+            `cierre_automatico` = 1,
+            `observaciones` = TRIM(CONCAT(IFNULL(`observaciones`, ''), ' [Salida cerrada automáticamente]'))
+        WHERE `fecha` = p_fecha
+          AND `hora_entrada` IS NOT NULL
+          AND `hora_salida` IS NULL;
+
         INSERT INTO `asistencias` (`personal_id`, `fecha`, `estado_asistencia`, `cierre_automatico`, `observaciones`)
         SELECT p.id, p_fecha, 'Ausente', 1, '[Inasistencia automática al finalizar el día]'
         FROM `personal` p

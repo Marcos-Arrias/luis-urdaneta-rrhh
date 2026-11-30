@@ -28,43 +28,62 @@ try {
     $pdo->exec("SET time_zone = '-04:00'");
 
     // =========================================================================
-    // 1. DETECCIÓN RÁPIDA DE TABLAS, COLUMNAS Y VISTAS SQL FALTANTES
+    // 1. DETECCIÓN RÁPIDA DE TABLAS, COLUMNAS, ÍNDICES Y VISTAS SQL
     // =========================================================================
     $tablasRequeridas = [
         'cat_municipios', 'cat_parroquias', 'cat_dependencias', 'cat_cargos_nominales',
         'cat_bancos', 'cat_tipos_personal', 'cat_cargos_areas', 'cat_patologias',
-        'cat_tipos_documentos', 'personal', 'personal_cargos', 'personal_contactos',
-        'personal_datos_adicionales', 'personal_salud_patologias', 'documentos',
-        'documentos_enlaces', 'asistencias', 'horarios_laborales', 'cronograma_eventos',
-        'cronograma_participantes', 'organigrama_jerarquia', 'sesiones_usuarios',
-        'configuracion_sistema',
+        'cat_tipos_documentos', 'cat_roles_participacion', 'personal', 'personal_cargos',
+        'personal_contactos', 'personal_datos_adicionales', 'personal_salud_patologias',
+        'documentos', 'documentos_enlaces', 'asistencias', 'horarios_laborales',
+        'cronograma_eventos', 'cronograma_participantes', 'organigrama_jerarquia',
+        'sesiones_usuarios', 'configuracion_sistema',
         // 9 TABLAS OBLIGATORIAS RBAC JERÁRQUICO + AUDITORÍA (GUÍA UNERMB)
         'usuario', 'rol', 'modulo', 'vistas', 'permisos',
         'r_usuario_rol', 'r_modulo_rol', 'vistas_permiso', 'auditoria_logs'
     ];
 
-    $stmtCols = $pdo->prepare("SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ?");
+    $stmtCols = $pdo->prepare("SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ?");
     $stmtCols->execute([$dbname]);
     $tablasExistentes = [];
     $colsExistentes = [];
+    $colTipos = [];
     foreach ($stmtCols->fetchAll() as $row) {
         $tablasExistentes[$row['TABLE_NAME']] = true;
         $colsExistentes[$row['TABLE_NAME'] . '.' . $row['COLUMN_NAME']] = true;
+        $colTipos[$row['TABLE_NAME'] . '.' . $row['COLUMN_NAME']] = strtolower((string)$row['DATA_TYPE']);
     }
 
-    if (isset($colsExistentes['usuario.email'])) {
-        try {
-            $pdo->exec("ALTER TABLE `usuario` DROP COLUMN `email`");
-            unset($colsExistentes['usuario.email']);
-        } catch (PDOException $e) {}
-    }
+    $faltanPartes = isset($tablasExistentes['usuarios_sistema'])
+        || isset($tablasExistentes['rebac_tuplas_grafo'])
+        || (isset($tablasExistentes['usuario']) && !isset($colsExistentes['usuario.email']))
+        || (($colTipos['cronograma_participantes.rol_participacion'] ?? '') === 'enum');
 
-    $faltanPartes = isset($tablasExistentes['usuarios_sistema']) || isset($tablasExistentes['rebac_tuplas_grafo']);
     if (!$faltanPartes) {
         foreach ($tablasRequeridas as $tReq) {
             if (!isset($tablasExistentes[$tReq])) { $faltanPartes = true; break; }
         }
     }
+
+    $indicesRequeridos = [
+        ['sesiones_usuarios',  'idx_ses_usr_tok'],
+        ['asistencias',        'idx_asis_fecha_est'],
+        ['cronograma_eventos', 'idx_crono_fecha_hora'],
+        ['auditoria_logs',     'idx_aud_fecha'],
+        ['personal',           'idx_pers_est_ape']
+    ];
+    $indicesExistentes = [];
+    $stmtIdx = $pdo->prepare("SELECT DISTINCT TABLE_NAME, INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ?");
+    $stmtIdx->execute([$dbname]);
+    foreach ($stmtIdx->fetchAll() as $ir) {
+        $indicesExistentes[$ir['TABLE_NAME'] . '.' . $ir['INDEX_NAME']] = true;
+    }
+    if (!$faltanPartes) {
+        foreach ($indicesRequeridos as [$tIdx, $nIdx]) {
+            if (!isset($indicesExistentes[$tIdx . '.' . $nIdx])) { $faltanPartes = true; break; }
+        }
+    }
+
     if (!$faltanPartes) {
         $stmtV = $pdo->prepare("SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ?");
         $stmtV->execute([$dbname]);
@@ -72,7 +91,7 @@ try {
     }
 
     // =========================================================================
-    // 2. CREACIÓN DEL MODELO RBAC JERÁRQUICO + NEGOCIO 3FN + VISTAS SQL
+    // 2. CREACIÓN / SINCRONIZACIÓN DEL MODELO RBAC + NEGOCIO 3FN + ÍNDICES + VISTAS
     // =========================================================================
     if ($faltanPartes) {
 
@@ -89,14 +108,43 @@ try {
             ('hora_fin_jornada', '18:00:00', 'Hora oficial de cierre automático de la jornada laboral'),
             ('dias_cierre_jornada', '1,2,3,4,5', 'Días aplicables para el cierre automático (1=Lun .. 7=Dom)')");
 
-        // A. SUBSISTEMA OBLIGATORIO RBAC JERÁRQUICO (SIN EMAIL POR SER APP LOCAL)
+        // A. SUBSISTEMA OBLIGATORIO RBAC JERÁRQUICO (CON email VARCHAR(120) NOT NULL UNIQUE)
         $pdo->exec("CREATE TABLE IF NOT EXISTS `usuario` (
             `id` INT AUTO_INCREMENT PRIMARY KEY,
             `nombre` VARCHAR(100) NOT NULL UNIQUE,
+            `email` VARCHAR(120) NOT NULL UNIQUE,
             `password_hash` VARCHAR(255) NOT NULL,
             `activo` BOOLEAN DEFAULT TRUE,
             `fecha_creacion` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+
+        // Restaurar email si la BD venía de una versión previa que la eliminó
+        if (isset($tablasExistentes['usuario']) && !isset($colsExistentes['usuario.email'])) {
+            try {
+                $pdo->exec("ALTER TABLE `usuario` ADD COLUMN `email` VARCHAR(120) NULL AFTER `nombre`");
+            } catch (PDOException $e) {}
+
+            $usados = [];
+            foreach ($pdo->query("SELECT id, nombre, email FROM `usuario`")->fetchAll() as $uRow) {
+                $em = trim((string)($uRow['email'] ?? ''));
+                if ($em !== '') $usados[strtolower($em)] = true;
+            }
+            $stUpdEm = $pdo->prepare("UPDATE `usuario` SET `email` = ? WHERE `id` = ?");
+            foreach ($pdo->query("SELECT id, nombre, email FROM `usuario`")->fetchAll() as $uRow) {
+                if (trim((string)($uRow['email'] ?? '')) !== '') continue;
+                $base = preg_replace('/[^a-z0-9._-]/', '', strtolower((string)$uRow['nombre'])) ?: ('usuario_' . (int)$uRow['id']);
+                $cand = $base . '@urdaneta.edu.ve';
+                if (isset($usados[strtolower($cand)])) {
+                    $cand = $base . '_' . (int)$uRow['id'] . '@urdaneta.edu.ve';
+                }
+                $usados[strtolower($cand)] = true;
+                $stUpdEm->execute([$cand, (int)$uRow['id']]);
+            }
+            try {
+                $pdo->exec("ALTER TABLE `usuario` MODIFY COLUMN `email` VARCHAR(120) NOT NULL");
+                $pdo->exec("ALTER TABLE `usuario` ADD UNIQUE KEY `uk_usuario_email` (`email`)");
+            } catch (PDOException $e) {}
+        }
 
         $pdo->exec("CREATE TABLE IF NOT EXISTS `rol` (
             `id` INT AUTO_INCREMENT PRIMARY KEY,
@@ -165,6 +213,7 @@ try {
             `registro_id` INT NULL,
             `detalle` VARCHAR(255) DEFAULT NULL,
             `fecha_hora` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            KEY `idx_aud_fecha` (`fecha_hora`),
             CONSTRAINT `fk_aud_usuario` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
 
@@ -175,8 +224,10 @@ try {
                 $chkU = $pdo->prepare("SELECT id FROM usuario WHERE id = ? OR nombre = ?");
                 $chkU->execute([$ou['id'], $ou['username']]);
                 if (!$chkU->fetchColumn()) {
-                    $pdo->prepare("INSERT INTO usuario (id, nombre, password_hash, activo) VALUES (?, ?, ?, ?)")
-                        ->execute([$ou['id'], $ou['username'], $ou['password_hash'], ($ou['estado'] === 'Activo' ? 1 : 0)]);
+                    $baseEmail = preg_replace('/[^a-z0-9._-]/', '', strtolower((string)$ou['username'])) ?: ('user_' . (int)$ou['id']);
+                    $emOld = trim((string)($ou['email'] ?? '')) ?: ($baseEmail . '@urdaneta.edu.ve');
+                    $pdo->prepare("INSERT INTO usuario (id, nombre, email, password_hash, activo) VALUES (?, ?, ?, ?, ?)")
+                        ->execute([$ou['id'], $ou['username'], $emOld, $ou['password_hash'], ($ou['estado'] === 'Activo' ? 1 : 0)]);
                 }
             }
         }
@@ -219,8 +270,9 @@ try {
         $pdo->exec("CREATE TABLE IF NOT EXISTS `cat_cargos_areas` (`id` INT AUTO_INCREMENT PRIMARY KEY, `tipo_personal_id` INT NOT NULL, `nombre` VARCHAR(100) NOT NULL, `descripcion` VARCHAR(255) DEFAULT 'Cátedra / Función institucional.', FOREIGN KEY (`tipo_personal_id`) REFERENCES `cat_tipos_personal`(`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
         $pdo->exec("CREATE TABLE IF NOT EXISTS `cat_patologias` (`id` INT AUTO_INCREMENT PRIMARY KEY, `tipo` ENUM('Alergia','Enfermedad Crónica','Condición Especial','Otra') NOT NULL, `nombre` VARCHAR(100) NOT NULL, UNIQUE KEY `uk_tn` (`tipo`, `nombre`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
         $pdo->exec("CREATE TABLE IF NOT EXISTS `cat_tipos_documentos` (`id` INT AUTO_INCREMENT PRIMARY KEY, `clave` CHAR(3) NOT NULL UNIQUE, `nombre` VARCHAR(60) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `cat_roles_participacion` (`id` INT AUTO_INCREMENT PRIMARY KEY, `nombre` VARCHAR(60) NOT NULL UNIQUE, `color_badge` VARCHAR(20) NOT NULL DEFAULT 'secondary', `es_sistema` TINYINT(1) NOT NULL DEFAULT 0) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
 
-        $pdo->exec("CREATE TABLE IF NOT EXISTS `personal` (`id` INT AUTO_INCREMENT PRIMARY KEY, `cedula` VARCHAR(20) NOT NULL UNIQUE, `nombres` VARCHAR(80) NOT NULL, `apellidos` VARCHAR(80) NOT NULL, `fecha_nacimiento` DATE DEFAULT NULL, `fecha_ingreso` DATE NOT NULL, `estado_laboral` ENUM('Activo','Permiso','Reposo','Inactivo','Jubilado') DEFAULT 'Activo', `fecha_registro` TIMESTAMP DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `personal` (`id` INT AUTO_INCREMENT PRIMARY KEY, `cedula` VARCHAR(20) NOT NULL UNIQUE, `nombres` VARCHAR(80) NOT NULL, `apellidos` VARCHAR(80) NOT NULL, `fecha_nacimiento` DATE DEFAULT NULL, `fecha_ingreso` DATE NOT NULL, `estado_laboral` ENUM('Activo','Permiso','Reposo','Inactivo','Jubilado') DEFAULT 'Activo', `fecha_registro` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, KEY `idx_pers_est_ape` (`estado_laboral`, `apellidos`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
         $pdo->exec("CREATE TABLE IF NOT EXISTS `personal_cargos` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL, `cargo_area_id` INT NOT NULL, `fecha_asignacion` DATE NOT NULL, `estado_cargo` ENUM('Vigente','Finalizado') DEFAULT 'Vigente', FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE, FOREIGN KEY (`cargo_area_id`) REFERENCES `cat_cargos_areas`(`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
         $pdo->exec("CREATE TABLE IF NOT EXISTS `personal_contactos` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL, `tipo_contacto` ENUM('Teléfono Personal','Teléfono Emergencia','Email','Dirección','Dirección Habitación') NOT NULL, `valor` VARCHAR(255) NOT NULL, FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
         $pdo->exec("CREATE TABLE IF NOT EXISTS `personal_datos_adicionales` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL UNIQUE, `estado_civil` ENUM('Soltero/a','Casado/a','Divorciado/a','Viudo/a','Concubinato') DEFAULT 'Soltero/a', `cantidad_hijos` INT DEFAULT 0, `nivel_academico` VARCHAR(100) DEFAULT NULL, `tipo_sangre` VARCHAR(5) DEFAULT NULL, `talla_camisa` VARCHAR(10) DEFAULT NULL, `talla_pantalon` VARCHAR(10) DEFAULT NULL, `talla_calzado` VARCHAR(10) DEFAULT NULL, `banco_id` INT DEFAULT NULL, `cuenta_bancaria` VARCHAR(30) DEFAULT NULL, `etnia` VARCHAR(50) DEFAULT NULL, `fecha_ingreso_mppe` DATE DEFAULT NULL, `dependencia_id` INT DEFAULT NULL, `turno` ENUM('Mañana','Tarde','Completo','Integral','Nocturno') DEFAULT 'Mañana', `cargo_nominal_id` INT DEFAULT NULL, `horas_laborales` INT DEFAULT 0, `parroquia_id` INT DEFAULT NULL, `centro_votacion` VARCHAR(150) DEFAULT NULL, FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE, FOREIGN KEY (`banco_id`) REFERENCES `cat_bancos`(`id`) ON DELETE RESTRICT, FOREIGN KEY (`dependencia_id`) REFERENCES `cat_dependencias`(`id`) ON DELETE RESTRICT, FOREIGN KEY (`cargo_nominal_id`) REFERENCES `cat_cargos_nominales`(`id`) ON DELETE RESTRICT, FOREIGN KEY (`parroquia_id`) REFERENCES `cat_parroquias`(`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
@@ -228,14 +280,34 @@ try {
 
         $pdo->exec("CREATE TABLE IF NOT EXISTS `documentos` (`id` INT AUTO_INCREMENT PRIMARY KEY, `tipo_documento_id` INT NOT NULL, `codigo_archivo` VARCHAR(100) NOT NULL UNIQUE, `nombre_original` VARCHAR(200) NOT NULL, `ruta_archivo` VARCHAR(255) NOT NULL, `mime_type` VARCHAR(100) NOT NULL, `tamano_bytes` BIGINT DEFAULT 0, `hash_verificacion` VARCHAR(64) DEFAULT NULL, `fecha_subida` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (`tipo_documento_id`) REFERENCES `cat_tipos_documentos`(`id`) ON DELETE RESTRICT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
         $pdo->exec("CREATE TABLE IF NOT EXISTS `documentos_enlaces` (`id` INT AUTO_INCREMENT PRIMARY KEY, `documento_id` INT NOT NULL, `tabla_destino` ENUM('personal','asistencias','cronograma_eventos','institucional') NOT NULL, `registro_id` INT NOT NULL, `notas` VARCHAR(255) DEFAULT NULL, KEY `idx_de` (`tabla_destino`, `registro_id`), FOREIGN KEY (`documento_id`) REFERENCES `documentos`(`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
-        $pdo->exec("CREATE TABLE IF NOT EXISTS `asistencias` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL, `fecha` DATE NOT NULL, `hora_entrada` TIME DEFAULT NULL, `hora_salida` TIME DEFAULT NULL, `estado_asistencia` ENUM('Presente','Ausente','Retardo','Falta Justificada') NOT NULL, `cierre_automatico` TINYINT(1) NOT NULL DEFAULT 0, `observaciones` VARCHAR(255) DEFAULT NULL, UNIQUE KEY `asistencia_unica` (`personal_id`, `fecha`), FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `asistencias` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL, `fecha` DATE NOT NULL, `hora_entrada` TIME DEFAULT NULL, `hora_salida` TIME DEFAULT NULL, `estado_asistencia` ENUM('Presente','Ausente','Retardo','Falta Justificada') NOT NULL, `cierre_automatico` TINYINT(1) NOT NULL DEFAULT 0, `observaciones` VARCHAR(255) DEFAULT NULL, UNIQUE KEY `asistencia_unica` (`personal_id`, `fecha`), KEY `idx_asis_fecha_est` (`fecha`, `estado_asistencia`), FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
         $pdo->exec("CREATE TABLE IF NOT EXISTS `horarios_laborales` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL, `dia_semana` ENUM('Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo') NOT NULL, `hora_inicio` TIME NOT NULL, `hora_fin` TIME NOT NULL, `actividad` VARCHAR(150) NOT NULL, `color_fondo` VARCHAR(50) DEFAULT 'bg-primary', FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
 
-        $pdo->exec("CREATE TABLE IF NOT EXISTS `cronograma_eventos` (`id` INT AUTO_INCREMENT PRIMARY KEY, `fecha` DATE NOT NULL, `hora_inicio` TIME NOT NULL, `hora_fin` TIME NOT NULL, `titulo` VARCHAR(150) NOT NULL, `descripcion` TEXT DEFAULT NULL, `usuario_id` INT NULL, CONSTRAINT `fk_crono_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
-        $pdo->exec("CREATE TABLE IF NOT EXISTS `cronograma_participantes` (`id` INT AUTO_INCREMENT PRIMARY KEY, `evento_id` INT NOT NULL, `personal_id` INT NOT NULL, `rol_participacion` ENUM('Organizador','Ponente','Asistente','Apoyo') DEFAULT 'Asistente', UNIQUE KEY `uk_ep` (`evento_id`, `personal_id`), FOREIGN KEY (`evento_id`) REFERENCES `cronograma_eventos`(`id`) ON DELETE CASCADE, FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `cronograma_eventos` (`id` INT AUTO_INCREMENT PRIMARY KEY, `fecha` DATE NOT NULL, `hora_inicio` TIME NOT NULL, `hora_fin` TIME NOT NULL, `titulo` VARCHAR(150) NOT NULL, `descripcion` TEXT DEFAULT NULL, `usuario_id` INT NULL, KEY `idx_crono_fecha_hora` (`fecha`, `hora_inicio`), CONSTRAINT `fk_crono_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE SET NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `cronograma_participantes` (`id` INT AUTO_INCREMENT PRIMARY KEY, `evento_id` INT NOT NULL, `personal_id` INT NOT NULL, `rol_participacion` VARCHAR(60) NOT NULL DEFAULT 'Asistente', UNIQUE KEY `uk_ep` (`evento_id`, `personal_id`), FOREIGN KEY (`evento_id`) REFERENCES `cronograma_eventos`(`id`) ON DELETE CASCADE, FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
         $pdo->exec("CREATE TABLE IF NOT EXISTS `organigrama_jerarquia` (`id` INT AUTO_INCREMENT PRIMARY KEY, `personal_id` INT NOT NULL UNIQUE, `jefe_id` INT DEFAULT NULL, `fecha_asignacion` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, `estado_jerarquia` ENUM('Vigente','Reasignado') DEFAULT 'Vigente', FOREIGN KEY (`personal_id`) REFERENCES `personal`(`id`) ON DELETE CASCADE, FOREIGN KEY (`jefe_id`) REFERENCES `personal`(`id`) ON DELETE SET NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
 
-        $pdo->exec("CREATE TABLE IF NOT EXISTS `sesiones_usuarios` (`id` INT AUTO_INCREMENT PRIMARY KEY, `usuario_id` INT NOT NULL, `token` VARCHAR(255) NULL, `ip_direccion` VARCHAR(45) NULL, `dispositivo_agente` TEXT NULL, `fecha_inicio` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, `fecha_expiracion` TIMESTAMP NULL, CONSTRAINT `fk_ses_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `sesiones_usuarios` (`id` INT AUTO_INCREMENT PRIMARY KEY, `usuario_id` INT NOT NULL, `token` VARCHAR(255) NULL, `ip_direccion` VARCHAR(45) NULL, `dispositivo_agente` TEXT NULL, `fecha_inicio` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, `fecha_expiracion` TIMESTAMP NULL, KEY `idx_ses_usr_tok` (`usuario_id`, `token`(64)), CONSTRAINT `fk_ses_usr` FOREIGN KEY (`usuario_id`) REFERENCES `usuario`(`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+
+        if (($colTipos['cronograma_participantes.rol_participacion'] ?? '') === 'enum') {
+            try {
+                $pdo->exec("ALTER TABLE `cronograma_participantes` MODIFY COLUMN `rol_participacion` VARCHAR(60) NOT NULL DEFAULT 'Asistente'");
+            } catch (PDOException $e) {}
+        }
+
+        // Asegurar índices en bases de datos ya existentes (1.3)
+        $agregarIndice = function($tabla, $nombreIdx, $definicion) use ($pdo, $dbname) {
+            $chk = $pdo->prepare("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?");
+            $chk->execute([$dbname, $tabla, $nombreIdx]);
+            if ((int)$chk->fetchColumn() === 0) {
+                try { $pdo->exec("ALTER TABLE `$tabla` ADD INDEX `$nombreIdx` $definicion"); } catch (PDOException $e) {}
+            }
+        };
+        $agregarIndice('sesiones_usuarios',  'idx_ses_usr_tok',      '(`usuario_id`, `token`(64))');
+        $agregarIndice('asistencias',        'idx_asis_fecha_est',   '(`fecha`, `estado_asistencia`)');
+        $agregarIndice('cronograma_eventos', 'idx_crono_fecha_hora', '(`fecha`, `hora_inicio`)');
+        $agregarIndice('auditoria_logs',     'idx_aud_fecha',        '(`fecha_hora`)');
+        $agregarIndice('personal',           'idx_pers_est_ape',     '(`estado_laboral`, `apellidos`)');
 
         $agregarFK = function($tabla, $nombreFK, $definicion) use ($pdo, $dbname) {
             $chk = $pdo->prepare("SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_NAME = ? AND CONSTRAINT_TYPE = 'FOREIGN KEY'");
@@ -280,8 +352,11 @@ try {
                 (5, 'SOP', 'Soporte de Justificación / Reposo'), (6, 'MEM', 'Memorándum o Acta Institucional'),
                 (7, 'OTR', 'Otro Documento')");
         }
+        $pdo->exec("INSERT IGNORE INTO cat_roles_participacion (nombre, color_badge, es_sistema) VALUES
+            ('Organizador', 'primary', 1), ('Ponente', 'info', 1),
+            ('Asistente', 'secondary', 1), ('Apoyo', 'warning', 1)");
 
-        // E. SEMILLA RBAC JERÁRQUICO COMPLETO
+        // E. SEMILLA RBAC JERÁRQUICA COMPLETA
         $pdo->exec("INSERT IGNORE INTO `rol` (`id`, `nombre_rol`, `descripcion`) VALUES
             (1, 'SuperAdmin', 'Control total de módulos, vistas, permisos, seguridad y configuración'),
             (2, 'Gestor',     'Gestión operativa de personal, asistencias, horarios, cronograma y archivos sin eliminación'),
@@ -317,15 +392,15 @@ try {
 
         if ($pdo->query("SELECT COUNT(*) FROM `usuario` WHERE `nombre` = 'admin'")->fetchColumn() == 0) {
             $hAdmin = password_hash('admin123', PASSWORD_BCRYPT);
-            $pdo->prepare("INSERT INTO `usuario` (`id`, `nombre`, `password_hash`, `activo`) VALUES (1, 'admin', ?, 1)")->execute([$hAdmin]);
+            $pdo->prepare("INSERT INTO `usuario` (`id`, `nombre`, `email`, `password_hash`, `activo`) VALUES (1, 'admin', 'admin@urdaneta.edu.ve', ?, 1)")->execute([$hAdmin]);
         }
         if ($pdo->query("SELECT COUNT(*) FROM `usuario` WHERE `nombre` = 'gestor'")->fetchColumn() == 0) {
             $hGestor = password_hash('gestor123', PASSWORD_BCRYPT);
-            $pdo->prepare("INSERT INTO `usuario` (`nombre`, `password_hash`, `activo`) VALUES ('gestor', ?, 1)")->execute([$hGestor]);
+            $pdo->prepare("INSERT INTO `usuario` (`nombre`, `email`, `password_hash`, `activo`) VALUES ('gestor', 'gestor@urdaneta.edu.ve', ?, 1)")->execute([$hGestor]);
         }
         if ($pdo->query("SELECT COUNT(*) FROM `usuario` WHERE `nombre` = 'operador'")->fetchColumn() == 0) {
             $hOper = password_hash('operador123', PASSWORD_BCRYPT);
-            $pdo->prepare("INSERT INTO `usuario` (`nombre`, `password_hash`, `activo`) VALUES ('operador', ?, 1)")->execute([$hOper]);
+            $pdo->prepare("INSERT INTO `usuario` (`nombre`, `email`, `password_hash`, `activo`) VALUES ('operador', 'operador@urdaneta.edu.ve', ?, 1)")->execute([$hOper]);
         }
 
         $idAdmin = $pdo->query("SELECT id FROM usuario WHERE nombre = 'admin' LIMIT 1")->fetchColumn();
@@ -445,6 +520,20 @@ try {
         }
     }
 
+    // Convertir marcadores __PENDING_BCRYPT__ (si se importó crud.sql directo) a hashes BCRYPT reales
+    if (empty($_SESSION['bcrypt_seed_checked'])) {
+        $pendientesBcrypt = $pdo->query("SELECT id, nombre FROM `usuario` WHERE `password_hash` = '__PENDING_BCRYPT__'")->fetchAll();
+        if (!empty($pendientesBcrypt)) {
+            $clavesDefault = ['admin' => 'admin123', 'gestor' => 'gestor123', 'operador' => 'operador123'];
+            $stUpdHash = $pdo->prepare("UPDATE `usuario` SET `password_hash` = ? WHERE `id` = ?");
+            foreach ($pendientesBcrypt as $pb) {
+                $clavePlana = $clavesDefault[strtolower($pb['nombre'])] ?? 'admin123';
+                $stUpdHash->execute([password_hash($clavePlana, PASSWORD_BCRYPT), $pb['id']]);
+            }
+        }
+        $_SESSION['bcrypt_seed_checked'] = 1;
+    }
+
 } catch (PDOException $e) {
     die("<div style='padding:20px; background:#f8d7da; color:#721c24; border-radius:8px; font-family:sans-serif;'>
             <h3>⚠️ Error Crítico de Base de Datos:</h3>
@@ -502,6 +591,7 @@ function validarSesionContinua($pdo) {
     $token = $_SESSION['session_token'] ?? '';
 
     $esAjax = ($script === 'organigrama.php' && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nodos']))
+           || ($script === 'cronograma.php' && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax_accion']))
            || strpos($script, 'ajax_') === 0
            || (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest');
 
@@ -528,7 +618,7 @@ function validarSesionContinua($pdo) {
 
     try {
         $stmt = $pdo->prepare("
-            SELECT u.id, u.nombre, u.activo,
+            SELECT u.id, u.nombre, u.email, u.activo,
                    r.id AS rol_id, r.nombre_rol,
                    s.id AS sesion_id,
                    CASE WHEN s.fecha_expiracion IS NOT NULL AND s.fecha_expiracion <= NOW() THEN 1 ELSE 0 END AS sesion_expirada,
@@ -566,7 +656,8 @@ function validarSesionContinua($pdo) {
             $invalidar('sesion_dispositivo');
         }
 
-        $_SESSION['admin_user'] = $row['nombre'];
+        $_SESSION['admin_user']  = $row['nombre'];
+        $_SESSION['admin_email'] = $row['email'];
         if (!empty($row['rol_id'])) {
             $_SESSION['rol_id']     = (int)$row['rol_id'];
             $_SESSION['rol_nombre'] = $row['nombre_rol'];
@@ -972,7 +1063,7 @@ function exigirPermisoReBAC($pdo, $nombre_recurso, $accion = 'leer', $objeto_id 
 
 function obtenerPerfilSeguridad($pdo, $usuario_id) {
     $stmt = $pdo->prepare("
-        SELECT u.nombre AS username, r.id AS rol_id, r.nombre_rol AS rol_nombre
+        SELECT u.nombre AS username, u.email, r.id AS rol_id, r.nombre_rol AS rol_nombre
         FROM usuario u
         LEFT JOIN r_usuario_rol ur ON u.id = ur.usuario_id
         LEFT JOIN rol r ON ur.rol_id = r.id

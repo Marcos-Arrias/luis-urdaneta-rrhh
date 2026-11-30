@@ -1,20 +1,27 @@
 <?php
 require_once '../PHP/connection.php';
 
-// 1. VERIFICACIÓN ESTRICTA: RBAC + EXCLUSIVO SUPERADMIN (HTTP 403)
+// 1. VERIFICACIÓN ESTRICTA: RBAC + ÚNICO SUPERADMIN REAL (rol_id = 1 EN BD)
 exigirAccesoVista($pdo, '/Pages/usuarios_roles.php', 'LEER');
-if ((int)($_SESSION['rol_id'] ?? 0) !== 1 && strcasecmp($_SESSION['rol_nombre'] ?? '', 'SuperAdmin') !== 0) {
+$uidActual = (int)($_SESSION['admin_id'] ?? 0);
+$stEsSA = $pdo->prepare("SELECT COUNT(*) FROM r_usuario_rol WHERE usuario_id = ? AND rol_id = 1");
+$stEsSA->execute([$uidActual]);
+
+if ((int)($_SESSION['rol_id'] ?? 0) !== 1 || (int)$stEsSA->fetchColumn() === 0) {
     http_response_code(403);
     include '../Includes/header.php';
     include '../Includes/sidebar.php';
     echo '<div class="alert alert-danger shadow-sm p-4 text-center rounded-4 mt-5">
             <i class="bi bi-shield-lock-fill fs-1 d-block mb-2"></i>
             <h4>Acceso Exclusivo de SuperAdmin (HTTP 403)</h4>
-            <p class="mb-0">Solo el SuperAdministrador tiene autorización para administrar cuentas de usuario y roles.</p>
+            <p class="mb-0">Solo el SuperAdministrador único tiene autorización para administrar cuentas de usuario y roles.</p>
           </div>';
     include '../Includes/footer.php';
     exit;
 }
+
+// Identificar al único SuperAdmin del sistema
+$superAdminUid = (int)($pdo->query("SELECT usuario_id FROM r_usuario_rol WHERE rol_id = 1 ORDER BY usuario_id ASC LIMIT 1")->fetchColumn() ?: 1);
 
 $mapaVistaModulo = [
     1 => 1, 2 => 1, 3 => 1, 4 => 1, 5 => 1,
@@ -39,7 +46,7 @@ $reglasVistas = [
 ];
 
 // =========================================================================
-// 2. PROCESAMIENTO DE FORMULARIOS (CSRF + VALIDACIONES + TRANSACCIONES ACID)
+// 2. PROCESAMIENTO DE FORMULARIOS (CSRF + REGLA SUPERADMIN ÚNICO + ACID)
 // =========================================================================
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     exigirCSRF();
@@ -50,13 +57,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if ($accion === 'crear_usuario') {
             $nombre = substr(trim($_POST['nombre'] ?? ''), 0, 100);
+            $email  = strtolower(substr(trim($_POST['email'] ?? ''), 0, 120));
             $pass   = $_POST['password'] ?? '';
             $rol_id = intval($_POST['rol_id'] ?? 0);
             $activo = isset($_POST['activo']) ? 1 : 0;
 
+            // Bloquear creación de otro SuperAdmin
+            $yaExisteSA = ((int)$pdo->query("SELECT COUNT(*) FROM r_usuario_rol WHERE rol_id = 1")->fetchColumn() > 0);
+            if ($rol_id === 1 && $yaExisteSA) {
+                $pdo->rollBack();
+                header("Location: usuarios_roles.php?msg=superadmin_unico#tab-usuarios");
+                exit;
+            }
+
             if (strlen($nombre) < 3 || $rol_id <= 0) {
                 $pdo->rollBack();
                 header("Location: usuarios_roles.php?msg=datos_incompletos#tab-usuarios");
+                exit;
+            }
+            if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                $pdo->rollBack();
+                header("Location: usuarios_roles.php?msg=email_invalido#tab-usuarios");
                 exit;
             }
             if (strlen($pass) < 6) {
@@ -65,23 +86,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit;
             }
 
-            $chkRol = $pdo->prepare("SELECT id FROM rol WHERE id = ? LIMIT 1");
+            $chkRol = $pdo->prepare("SELECT id, nombre_rol FROM rol WHERE id = ? LIMIT 1");
             $chkRol->execute([$rol_id]);
-            if (!$chkRol->fetchColumn()) {
+            $rolRow = $chkRol->fetch();
+            if (!$rolRow) {
                 $pdo->rollBack();
                 header("Location: usuarios_roles.php?msg=datos_incompletos#tab-usuarios");
                 exit;
             }
+            if ((int)$rolRow['id'] === 1 || strcasecmp($rolRow['nombre_rol'], 'SuperAdmin') === 0) {
+                if ($yaExisteSA) {
+                    $pdo->rollBack();
+                    header("Location: usuarios_roles.php?msg=superadmin_unico#tab-usuarios");
+                    exit;
+                }
+            }
 
             $hash = password_hash($pass, PASSWORD_BCRYPT);
-            $pdo->prepare("INSERT INTO usuario (nombre, password_hash, activo) VALUES (?, ?, ?)")
-                ->execute([$nombre, $hash, $activo]);
+            $pdo->prepare("INSERT INTO usuario (nombre, email, password_hash, activo) VALUES (?, ?, ?, ?)")
+                ->execute([$nombre, $email, $hash, $activo]);
             $uidNuevo = $pdo->lastInsertId();
 
             $pdo->prepare("INSERT INTO r_usuario_rol (usuario_id, rol_id) VALUES (?, ?)")
                 ->execute([$uidNuevo, $rol_id]);
 
-            registrarHistorial($pdo, 'usuario', 'CREAR', "Creó la cuenta de usuario '$nombre' (Rol #$rol_id).", $uidNuevo);
+            registrarHistorial($pdo, 'usuario', 'CREAR', "Creó la cuenta de usuario '$nombre' <$email> (Rol #$rol_id).", $uidNuevo);
             $pdo->commit();
             header("Location: usuarios_roles.php?msg=usr_creado#tab-usuarios");
             exit;
@@ -89,13 +118,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         elseif ($accion === 'editar_usuario') {
             $uidEdit = intval($_POST['id'] ?? 0);
             $nombre  = substr(trim($_POST['nombre'] ?? ''), 0, 100);
+            $email   = strtolower(substr(trim($_POST['email'] ?? ''), 0, 120));
             $pass    = $_POST['password'] ?? '';
             $rol_id  = intval($_POST['rol_id'] ?? 0);
             $activo  = isset($_POST['activo']) ? 1 : 0;
 
+            $esSuperAdminUnico = ($uidEdit === $superAdminUid || $uidEdit === 1);
+
+            if ($uidEdit === $uidActual || $esSuperAdminUnico) {
+                $activo = 1;
+            }
+            if ($esSuperAdminUnico) {
+                // El SuperAdmin único conserva su rol=1 obligatoriamente
+                $rol_id = 1;
+            } elseif ($rol_id === 1) {
+                // Ningún otro usuario puede convertirse en SuperAdmin
+                $pdo->rollBack();
+                header("Location: usuarios_roles.php?msg=superadmin_unico#tab-usuarios");
+                exit;
+            }
+
             if ($uidEdit <= 0 || strlen($nombre) < 3 || $rol_id <= 0) {
                 $pdo->rollBack();
                 header("Location: usuarios_roles.php?msg=datos_incompletos#tab-usuarios");
+                exit;
+            }
+            if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                $pdo->rollBack();
+                header("Location: usuarios_roles.php?msg=email_invalido#tab-usuarios");
                 exit;
             }
             if ($pass !== '' && strlen($pass) < 6) {
@@ -104,19 +154,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit;
             }
 
-            $chkRol = $pdo->prepare("SELECT id FROM rol WHERE id = ? LIMIT 1");
+            $chkRol = $pdo->prepare("SELECT id, nombre_rol FROM rol WHERE id = ? LIMIT 1");
             $chkRol->execute([$rol_id]);
-            if (!$chkRol->fetchColumn()) {
+            $rolRow = $chkRol->fetch();
+            if (!$rolRow) {
                 $pdo->rollBack();
                 header("Location: usuarios_roles.php?msg=datos_incompletos#tab-usuarios");
                 exit;
             }
-
-            if ($uidEdit === (int)$_SESSION['admin_id'] || $uidEdit === 1) {
-                $activo = 1;
-            }
-            if ($uidEdit === 1) {
-                $rol_id = 1;
+            if (!$esSuperAdminUnico && ((int)$rolRow['id'] === 1 || strcasecmp($rolRow['nombre_rol'], 'SuperAdmin') === 0)) {
+                $pdo->rollBack();
+                header("Location: usuarios_roles.php?msg=superadmin_unico#tab-usuarios");
+                exit;
             }
 
             $stmtOld = $pdo->prepare("SELECT u.activo, ur.rol_id FROM usuario u LEFT JOIN r_usuario_rol ur ON u.id = ur.usuario_id WHERE u.id = ? LIMIT 1");
@@ -125,17 +174,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if ($pass !== '') {
                 $hash = password_hash($pass, PASSWORD_BCRYPT);
-                $pdo->prepare("UPDATE usuario SET nombre = ?, password_hash = ?, activo = ? WHERE id = ?")
-                    ->execute([$nombre, $hash, $activo, $uidEdit]);
+                $pdo->prepare("UPDATE usuario SET nombre = ?, email = ?, password_hash = ?, activo = ? WHERE id = ?")
+                    ->execute([$nombre, $email, $hash, $activo, $uidEdit]);
             } else {
-                $pdo->prepare("UPDATE usuario SET nombre = ?, activo = ? WHERE id = ?")
-                    ->execute([$nombre, $activo, $uidEdit]);
+                $pdo->prepare("UPDATE usuario SET nombre = ?, email = ?, activo = ? WHERE id = ?")
+                    ->execute([$nombre, $email, $activo, $uidEdit]);
             }
 
             $pdo->prepare("DELETE FROM r_usuario_rol WHERE usuario_id = ?")->execute([$uidEdit]);
             $pdo->prepare("INSERT INTO r_usuario_rol (usuario_id, rol_id) VALUES (?, ?)")->execute([$uidEdit, $rol_id]);
 
-            if ($uidEdit !== (int)$_SESSION['admin_id']) {
+            if ($uidEdit !== $uidActual) {
                 $cambioClave = ($pass !== '');
                 $cambioRol   = ($estadoPrevio && (int)$estadoPrevio['rol_id'] !== $rol_id);
                 if ($activo === 0 || $cambioClave || $cambioRol) {
@@ -143,14 +192,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
 
-            registrarHistorial($pdo, 'usuario', 'ACTUALIZAR', "Actualizó la cuenta '$nombre' (Rol #$rol_id, Activo: $activo).", $uidEdit);
+            registrarHistorial($pdo, 'usuario', 'ACTUALIZAR', "Actualizó la cuenta '$nombre' <$email> (Rol #$rol_id, Activo: $activo).", $uidEdit);
             $pdo->commit();
             header("Location: usuarios_roles.php?msg=usr_editado#tab-usuarios");
             exit;
         }
         elseif ($accion === 'eliminar_usuario') {
             $uidDel = intval($_POST['id'] ?? 0);
-            if ($uidDel === (int)$_SESSION['admin_id'] || $uidDel === 1 || $uidDel <= 0) {
+            if ($uidDel === $uidActual || $uidDel === $superAdminUid || $uidDel === 1 || $uidDel <= 0) {
                 $pdo->rollBack();
                 header("Location: usuarios_roles.php?msg=usr_protegido#tab-usuarios");
                 exit;
@@ -170,6 +219,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($nombreRol === '') {
                 $pdo->rollBack();
                 header("Location: usuarios_roles.php?msg=datos_incompletos#tab-roles");
+                exit;
+            }
+
+            // Impedir crear o renombrar otro rol con el nombre SuperAdmin (con o sin espacios/guiones)
+            $nombreNorm = preg_replace('/[^a-z0-9]/', '', mb_strtolower($nombreRol, 'UTF-8'));
+            if ($accion === 'crear_rol' && $nombreNorm === 'superadmin') {
+                $pdo->rollBack();
+                header("Location: usuarios_roles.php?msg=superadmin_unico#tab-roles");
+                exit;
+            }
+            if ($accion === 'editar_rol' && $rolId !== 1 && $nombreNorm === 'superadmin') {
+                $pdo->rollBack();
+                header("Location: usuarios_roles.php?msg=superadmin_unico#tab-roles");
                 exit;
             }
 
@@ -286,7 +348,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // 3. CONSULTAS PARA TABLAS Y MATRIZ
 // =========================================================================
 $usuarios = $pdo->query("
-    SELECT u.id, u.nombre, u.activo, u.fecha_creacion, r.id AS rol_id, r.nombre_rol
+    SELECT u.id, u.nombre, u.email, u.activo, u.fecha_creacion, r.id AS rol_id, r.nombre_rol
     FROM usuario u
     LEFT JOIN r_usuario_rol rur ON u.id = rur.usuario_id
     LEFT JOIN rol r ON rur.rol_id = r.id
@@ -329,7 +391,7 @@ include '../Includes/sidebar.php';
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
     <div>
         <h2 class="fw-bold mb-0"><i class="bi bi-shield-lock-fill me-2 text-primary"></i> Usuarios y Control de Roles</h2>
-        <p class="text-muted small mb-0">Administración exclusiva de cuentas locales y permisos por sección.</p>
+        <p class="text-muted small mb-0">Administración de cuentas y permisos RBAC. El rol SuperAdmin es único en el sistema.</p>
     </div>
     <div class="d-flex gap-2">
         <button type="button" class="btn btn-outline-primary rounded-pill px-4 fw-bold shadow-sm" data-bs-toggle="modal" data-bs-target="#modalRol" onclick="limpiarModalRol()">
@@ -347,13 +409,15 @@ include '../Includes/sidebar.php';
         'usr_creado'       => ['success', 'Cuenta de usuario creada y asignada al rol exitosamente.'],
         'usr_editado'      => ['info',    'Cuenta de usuario y rol actualizados correctamente.'],
         'usr_eliminado'    => ['success', 'Cuenta de usuario eliminada.'],
-        'usr_protegido'    => ['warning', 'No puedes eliminar la cuenta principal ni tu propia sesión activa.'],
+        'usr_protegido'    => ['warning', 'No puedes eliminar la cuenta del SuperAdmin único ni tu propia sesión activa.'],
+        'superadmin_unico' => ['danger',  'Operación denegada: El SuperAdmin es único y no se pueden crear ni asignar otros SuperAdmins.'],
         'rol_creado'       => ['success', 'Rol creado con sus permisos configurados.'],
         'rol_editado'      => ['info',    'Permisos del rol actualizados correctamente.'],
         'rol_eliminado'    => ['success', 'Rol eliminado correctamente.'],
         'rol_protegido'    => ['warning', 'El rol SuperAdmin es el rol principal del sistema y no puede eliminarse.'],
         'rol_en_uso'       => ['danger',  'Operación bloqueada: No puedes eliminar un rol que tiene usuarios asignados.'],
-        'duplicado'        => ['danger',  'Ya existe un usuario o rol con ese mismo nombre.'],
+        'duplicado'        => ['danger',  'Ya existe un usuario (nombre o correo) o rol con esos datos.'],
+        'email_invalido'   => ['warning', 'Ingresa un correo electrónico institucional válido.'],
         'pass_corta'       => ['warning', 'La contraseña debe tener al menos 6 caracteres.'],
         'datos_incompletos'=> ['warning', 'Completa todos los campos obligatorios (usuario mínimo 3 caracteres).']
     ];
@@ -388,6 +452,7 @@ include '../Includes/sidebar.php';
                     <thead class="table-light text-secondary">
                         <tr>
                             <th class="ps-4">Usuario</th>
+                            <th>Correo Institucional</th>
                             <th>Rol Asignado</th>
                             <th class="text-center">Estado</th>
                             <th class="text-center">Fecha Registro</th>
@@ -395,23 +460,35 @@ include '../Includes/sidebar.php';
                         </tr>
                     </thead>
                     <tbody>
-                        <?php foreach ($usuarios as $u): ?>
+                        <?php foreach ($usuarios as $u): 
+                            $esSA = ((int)$u['id'] === $superAdminUid || (int)$u['rol_id'] === 1);
+                        ?>
                         <tr>
                             <td class="ps-4">
                                 <div class="d-flex align-items-center">
-                                    <div class="avatar-thumb me-3 bg-primary text-white d-flex align-items-center justify-content-center fw-bold">
+                                    <div class="avatar-thumb me-3 <?= $esSA ? 'bg-dark border-warning' : 'bg-primary' ?> text-white d-flex align-items-center justify-content-center fw-bold">
                                         <?= mb_strtoupper(mb_substr($u['nombre'], 0, 2, 'UTF-8'), 'UTF-8') ?>
                                     </div>
                                     <div>
                                         <span class="fw-bold d-block"><?= htmlspecialchars($u['nombre']) ?></span>
-                                        <?php if ((int)$u['id'] === (int)$_SESSION['admin_id']): ?>
-                                            <span class="badge bg-info-subtle text-info-emphasis border" style="font-size: 0.65rem;">Tu sesión actual</span>
-                                        <?php endif; ?>
+                                        <div class="d-flex flex-wrap gap-1 mt-1">
+                                            <?php if ($esSA): ?>
+                                                <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" style="font-size: 0.65rem;">
+                                                    <i class="bi bi-lock-fill me-1"></i>SuperAdmin Único
+                                                </span>
+                                            <?php endif; ?>
+                                            <?php if ((int)$u['id'] === $uidActual): ?>
+                                                <span class="badge bg-info-subtle text-info-emphasis border" style="font-size: 0.65rem;">Tu sesión actual</span>
+                                            <?php endif; ?>
+                                        </div>
                                     </div>
                                 </div>
                             </td>
+                            <td class="small text-muted">
+                                <i class="bi bi-envelope me-1 text-primary"></i><?= htmlspecialchars($u['email'] ?? '') ?>
+                            </td>
                             <td>
-                                <span class="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill px-3 py-1 fw-bold">
+                                <span class="badge <?= $esSA ? 'bg-primary text-white' : 'bg-primary-subtle text-primary border border-primary-subtle' ?> rounded-pill px-3 py-1 fw-bold">
                                     <i class="bi bi-shield-check me-1"></i> <?= htmlspecialchars($u['nombre_rol'] ?? 'Sin Rol') ?>
                                 </span>
                             </td>
@@ -427,7 +504,7 @@ include '../Includes/sidebar.php';
                                 <button type="button" class="btn btn-sm btn-icon-theme text-warning rounded-circle me-1" onclick='editarUsuario(<?= htmlspecialchars(json_encode($u), ENT_QUOTES, 'UTF-8') ?>)' title="Editar usuario">
                                     <i class="bi bi-pencil"></i>
                                 </button>
-                                <?php if ((int)$u['id'] !== (int)$_SESSION['admin_id'] && (int)$u['id'] !== 1): ?>
+                                <?php if ((int)$u['id'] !== $uidActual && !$esSA && (int)$u['id'] !== 1): ?>
                                 <form action="" method="POST" class="d-inline" onsubmit="return confirm('¿Eliminar permanentemente esta cuenta de usuario?');">
                                     <?= campoCSRF() ?>
                                     <input type="hidden" name="accion" value="eliminar_usuario">
@@ -468,6 +545,11 @@ include '../Includes/sidebar.php';
                                 <span class="badge bg-success-subtle text-success border border-success-subtle">
                                     <i class="bi bi-key-fill me-1"></i> <?= $r['total_permisos'] ?> Permisos
                                 </span>
+                                <?php if ((int)$r['id'] === 1): ?>
+                                <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">
+                                    <i class="bi bi-lock-fill me-1"></i> Rol Único
+                                </span>
+                                <?php endif; ?>
                             </div>
                         </div>
 
@@ -520,6 +602,10 @@ include '../Includes/sidebar.php';
                     <input type="text" name="nombre" id="usr_nombre" class="form-control" minlength="3" maxlength="100" placeholder="Ej: secretaria_ana" required>
                 </div>
                 <div class="mb-3">
+                    <label class="form-label small fw-bold">Correo Electrónico Institucional</label>
+                    <input type="email" name="email" id="usr_email" class="form-control" maxlength="120" placeholder="Ej: ana@urdaneta.edu.ve" required>
+                </div>
+                <div class="mb-3">
                     <label class="form-label small fw-bold">Contraseña <span id="usr_pass_hint" class="text-muted fw-normal d-none">(dejar vacío para conservar actual)</span></label>
                     <input type="password" name="password" id="usr_password" class="form-control" minlength="6" placeholder="Mínimo 6 caracteres" required>
                 </div>
@@ -528,9 +614,14 @@ include '../Includes/sidebar.php';
                     <select name="rol_id" id="usr_rol_id" class="form-select fw-bold" required>
                         <option value="">Seleccione un rol...</option>
                         <?php foreach ($roles as $r): ?>
-                            <option value="<?= (int)$r['id'] ?>"><?= htmlspecialchars($r['nombre_rol']) ?></option>
+                            <?php if ((int)$r['id'] === 1): ?>
+                                <option value="1" id="optRolSuperAdmin" class="d-none" disabled>SuperAdmin (Único)</option>
+                            <?php else: ?>
+                                <option value="<?= (int)$r['id'] ?>"><?= htmlspecialchars($r['nombre_rol']) ?></option>
+                            <?php endif; ?>
                         <?php endforeach; ?>
                     </select>
+                    <small class="text-muted d-block mt-1" id="usr_rol_hint">El rol SuperAdmin es único y no puede asignarse a nuevas cuentas.</small>
                 </div>
                 <div class="form-check form-switch">
                     <input class="form-check-input" type="checkbox" name="activo" id="usr_activo" checked style="cursor:pointer;">
@@ -658,18 +749,30 @@ include '../Includes/sidebar.php';
 </div>
 
 <script>
-const SESION_ACTUAL_UID = <?= (int)($_SESSION['admin_id'] ?? 0) ?>;
+const SESION_ACTUAL_UID = <?= $uidActual ?>;
+const SUPERADMIN_UID = <?= $superAdminUid ?>;
 
 function limpiarModalUsuario() {
     document.getElementById('usrModalTitulo').innerHTML = '<i class="bi bi-person-plus-fill me-2"></i>Nueva Cuenta de Usuario';
     document.getElementById('usr_accion').value = 'crear_usuario';
     document.getElementById('usr_id').value = '';
     document.getElementById('usr_nombre').value = '';
+    document.getElementById('usr_email').value = '';
     document.getElementById('usr_password').value = '';
     document.getElementById('usr_password').required = true;
     document.getElementById('usr_pass_hint').classList.add('d-none');
-    document.getElementById('usr_rol_id').value = '';
-    document.getElementById('usr_rol_id').disabled = false;
+
+    const optSA = document.getElementById('optRolSuperAdmin');
+    if (optSA) {
+        optSA.classList.add('d-none');
+        optSA.disabled = true;
+    }
+
+    const selRol = document.getElementById('usr_rol_id');
+    selRol.value = '';
+    selRol.disabled = false;
+    document.getElementById('usr_rol_hint').innerText = 'El rol SuperAdmin es único y no puede asignarse a nuevas cuentas.';
+
     document.getElementById('usr_activo').checked = true;
     document.getElementById('usr_activo').disabled = false;
 }
@@ -679,13 +782,38 @@ function editarUsuario(u) {
     document.getElementById('usr_accion').value = 'editar_usuario';
     document.getElementById('usr_id').value = u.id;
     document.getElementById('usr_nombre').value = u.nombre;
+    document.getElementById('usr_email').value = u.email || '';
     document.getElementById('usr_password').value = '';
     document.getElementById('usr_password').required = false;
     document.getElementById('usr_pass_hint').classList.remove('d-none');
-    document.getElementById('usr_rol_id').value = u.rol_id || '';
-    document.getElementById('usr_activo').checked = (parseInt(u.activo) === 1);
 
-    const esProtegido = (parseInt(u.id) === 1 || parseInt(u.id) === SESION_ACTUAL_UID);
+    const uid = parseInt(u.id, 10);
+    const esSuperAdminUnico = (uid === SUPERADMIN_UID || uid === 1 || parseInt(u.rol_id, 10) === 1);
+    const esProtegido = (esSuperAdminUnico || uid === SESION_ACTUAL_UID);
+
+    const optSA = document.getElementById('optRolSuperAdmin');
+    const selRol = document.getElementById('usr_rol_id');
+    const hintRol = document.getElementById('usr_rol_hint');
+
+    if (esSuperAdminUnico) {
+        if (optSA) {
+            optSA.classList.remove('d-none');
+            optSA.disabled = false;
+        }
+        selRol.value = '1';
+        selRol.disabled = true;
+        hintRol.innerText = 'Cuenta única de SuperAdmin protegida (no puede degradarse).';
+    } else {
+        if (optSA) {
+            optSA.classList.add('d-none');
+            optSA.disabled = true;
+        }
+        selRol.disabled = false;
+        selRol.value = u.rol_id || '';
+        hintRol.innerText = 'El rol SuperAdmin es único y no puede asignarse a otras cuentas.';
+    }
+
+    document.getElementById('usr_activo').checked = (parseInt(u.activo, 10) === 1);
     document.getElementById('usr_activo').disabled = esProtegido;
     new bootstrap.Modal(document.getElementById('modalUsuario')).show();
 }
@@ -705,7 +833,7 @@ function editarRol(r) {
     document.getElementById('rol_accion').value = 'editar_rol';
     document.getElementById('rol_id').value = r.id;
     document.getElementById('rol_nombre').value = r.nombre_rol;
-    document.getElementById('rol_nombre').readOnly = (parseInt(r.id) === 1);
+    document.getElementById('rol_nombre').readOnly = (parseInt(r.id, 10) === 1);
     document.getElementById('rol_descripcion').value = r.descripcion || '';
 
     aplicarPresetMatriz('limpiar');

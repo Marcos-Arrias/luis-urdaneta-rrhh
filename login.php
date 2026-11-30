@@ -124,8 +124,8 @@ $mensajeError = $codigoError !== null
                             <input type="hidden" name="login_csrf" value="<?= htmlspecialchars($_SESSION['login_csrf_token'], ENT_QUOTES, 'UTF-8') ?>">
 
                             <div class="form-floating mb-3">
-                                <input type="text" class="form-control" id="usuario" name="usuario" placeholder="Usuario" required autofocus autocomplete="username">
-                                <label for="usuario"><i class="bi bi-person-badge me-2 text-primary"></i>Usuario</label>
+                                <input type="text" class="form-control" id="usuario" name="usuario" placeholder="Usuario o Correo" required autofocus autocomplete="username">
+                                <label for="usuario"><i class="bi bi-person-badge me-2 text-primary"></i>Usuario o Correo</label>
                             </div>
 
                             <div class="input-group mb-4">
