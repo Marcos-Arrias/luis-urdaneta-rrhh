@@ -1,6 +1,131 @@
 USE `crud`;
 SET time_zone = "-04:00";
 
+-- 1. Limpieza preventiva de datos previos para evitar duplicados al recargar
+DELETE FROM `auditoria_logs`;
+DELETE FROM `asistencias`;
+DELETE FROM `cronograma_participantes`;
+DELETE FROM `cronograma_eventos`;
+DELETE FROM `horarios_laborales`;
+DELETE FROM `organigrama_jerarquia`;
+DELETE FROM `personal_medicamentos`;
+DELETE FROM `personal_salud_patologias`;
+DELETE FROM `personal_datos_adicionales`;
+DELETE FROM `personal_contactos`;
+DELETE FROM `personal_cargos`;
+DELETE FROM `personal`;
+DELETE FROM `r_usuario_rol` WHERE `usuario_id` > 3;
+DELETE FROM `usuario` WHERE `id` > 3;
+DELETE FROM `vistas_permiso` WHERE `r_modulo_rol_id` > 7;
+DELETE FROM `r_modulo_rol` WHERE `id` > 7;
+DELETE FROM `rol` WHERE `id` > 3;
+
+-- 2. Asegurar catálogos base con IDs fijos (sin uniones de texto)
+INSERT IGNORE INTO `cat_municipios` (`id`, `nombre`) VALUES
+(1, 'San Francisco'),
+(2, 'Maracaibo'),
+(3, 'La Cañada de Urdaneta');
+
+INSERT IGNORE INTO `cat_parroquias` (`id`, `cat_municipio_id`, `nombre`) VALUES
+(1, 1, 'Francisco Ochoa'),
+(2, 1, 'San Francisco'),
+(3, 1, 'Domitila Flores'),
+(4, 1, 'Los Cortijos'),
+(5, 2, 'Chiquinquirá'),
+(6, 2, 'Olegario Villalobos'),
+(7, 2, 'Cristo de Aranza'),
+(8, 2, 'Manuel Dagnino'),
+(9, 3, 'Concepción');
+
+INSERT IGNORE INTO `cat_dependencias` (`id`, `codigo`, `nombre`) VALUES
+(1, 'DEP-00892', 'Plantel U.E.N. Luis Urdaneta'),
+(2, 'DEP-00241', 'Zona Educativa Zulia'),
+(3, 'DEP-00514', 'Circuito Escolar San Francisco Norte'),
+(4, 'DEP-00918', 'Coordinación Municipal MPPE');
+
+INSERT IGNORE INTO `cat_cargos_nominales` (`id`, `codigo`, `denominacion`) VALUES
+(1, 'DOC-IV',  'Docente IV'),
+(2, 'ADM-II',  'Asistente Administrativo II'),
+(3, 'OBR-I',   'Obrero de Mantenimiento'),
+(4, 'DOC-I',   'Docente I'),
+(5, 'DOC-III', 'Docente III'),
+(6, 'DOC-VI',  'Docente VI');
+
+INSERT IGNORE INTO `cat_bancos` (`id`, `codigo`, `nombre`) VALUES
+(1, '0102', 'Banco de Venezuela'),
+(2, '0105', 'Banco Mercantil'),
+(3, '0108', 'Banco Provincial'),
+(4, '0134', 'Banesco'),
+(5, '0115', 'Banco Exterior'),
+(6, '0191', 'BNC Banco Nacional de Crédito');
+
+INSERT IGNORE INTO `cat_cargos_areas` (`id`, `cat_tipo_personal_id`, `nombre`, `descripcion`) VALUES
+(1,  1, 'Docente de Aula',            'Docencia general'),
+(2,  2, 'Personal Administrativo',     'Gestión administrativa'),
+(3,  3, 'Mantenimiento General',       'Mantenimiento de planta física'),
+(4,  1, 'Biología',                   'Cátedra de Ciencias Naturales'),
+(5,  1, 'Matemáticas',                'Cátedra de Ciencias Exactas'),
+(6,  1, 'Física',                     'Cátedra de Física General'),
+(7,  1, 'Química',                    'Cátedra de Química Orgánica e Inorgánica'),
+(8,  1, 'Castellano y Literatura',    'Cátedra de Lengua y Comunicación'),
+(9,  1, 'Inglés',                     'Cátedra de Idiomas Extranjeros'),
+(10, 1, 'Historia y Geografía',        'Cátedra de Ciencias Sociales'),
+(11, 1, 'Educación Física',           'Deporte y Recreación Escolar'),
+(12, 2, 'Director/a',                 'Dirección General del Plantel'),
+(13, 2, 'Subdirector/a Académico',    'Subdirección y Evaluación Académica'),
+(14, 2, 'Secretaría General',         'Atención y Control de Expedientes'),
+(15, 2, 'Control de Estudios',        'Registro y Certificación de Notas'),
+(16, 3, 'Mantenimiento de Aulas',     'Cuadrilla de Mantenimiento de Planta Física'),
+(17, 3, 'Vigilancia y Resguardo',     'Custodia y Control de Accesos'),
+(18, 3, 'Aseo y Jardinería',          'Saneamiento Ambiental y Áreas Verdes');
+
+INSERT IGNORE INTO `cat_patologias` (`id`, `tipo`, `nombre`) VALUES
+(1, 'Alergia',            'Penicilina'),
+(2, 'Alergia',            'Polvo / Ácaros'),
+(3, 'Alergia',            'Sulfas'),
+(4, 'Enfermedad Crónica', 'Hipertensión Arterial'),
+(5, 'Enfermedad Crónica', 'Diabetes Tipo II'),
+(6, 'Enfermedad Crónica', 'Asma Bronquial'),
+(7, 'Condición Especial', 'Miopía / Astigmatismo'),
+(8, 'Condición Especial', 'Lumbalgia Ocupacional');
+
+INSERT IGNORE INTO `cat_medicamentos` (`id`, `nombre`) VALUES
+(1, 'Losartán 50mg'),
+(2, 'Metformina 850mg'),
+(3, 'Loratadina 10mg'),
+(4, 'Salbutamol Inhalador'),
+(5, 'Omeprazol 20mg'),
+(6, 'Enalapril 20mg'),
+(7, 'Acetaminofén según indicación');
+
+INSERT IGNORE INTO `cat_roles_participacion` (`id`, `nombre`, `color_badge`, `es_sistema`) VALUES
+(1, 'Organizador',        'primary',   1),
+(2, 'Ponente',            'info',      1),
+(3, 'Asistente',          'secondary', 1),
+(4, 'Apoyo',              'warning',   1),
+(5, 'Moderador',          'info',      0),
+(6, 'Relator',            'success',   0),
+(7, 'Secretario de Acta', 'primary',   0),
+(8, 'Comisión Logística', 'warning',   0);
+
+-- 3. Crear los 15 roles demo (IDs 4 al 18)
+INSERT IGNORE INTO `rol` (`id`, `nombre_rol`, `descripcion`) VALUES
+(4,  'Subdirector Académico',      'Rol operativo demo #1 para pruebas RBAC.'),
+(5,  'Subdirector Administrativo', 'Rol operativo demo #2 para pruebas RBAC.'),
+(6,  'Coordinador Pedagógico',     'Rol operativo demo #3 para pruebas RBAC.'),
+(7,  'Jefe de Control de Estudios','Rol operativo demo #4 para pruebas RBAC.'),
+(8,  'Coordinador de Docentes',    'Rol operativo demo #5 para pruebas RBAC.'),
+(9,  'Coordinador Administrativo', 'Rol operativo demo #6 para pruebas RBAC.'),
+(10, 'Coordinador de Obreros',     'Rol operativo demo #7 para pruebas RBAC.'),
+(11, 'Secretaría de Recepción',    'Rol operativo demo #8 para pruebas RBAC.'),
+(12, 'Planificador de Horarios',   'Rol operativo demo #9 para pruebas RBAC.'),
+(13, 'Auditor Institucional',      'Rol operativo demo #10 para pruebas RBAC.'),
+(14, 'Supervisor de Asistencias',  'Rol operativo demo #11 para pruebas RBAC.'),
+(15, 'Coordinador de Cronograma',  'Rol operativo demo #12 para pruebas RBAC.'),
+(16, 'Analista de Nómina MPPE',    'Rol operativo demo #13 para pruebas RBAC.'),
+(17, 'Auxiliar de Secretaría',     'Rol operativo demo #14 para pruebas RBAC.'),
+(18, 'Consulta Directiva',         'Rol operativo demo #15 para pruebas RBAC.');
+
 DELIMITER $$
 
 DROP PROCEDURE IF EXISTS `sp_cargar_demo_masivo`$$
@@ -11,344 +136,123 @@ BEGIN
     DECLARE v_j INT DEFAULT 1;
     DECLARE v_k INT DEFAULT 1;
     DECLARE v_pid INT DEFAULT 0;
-    DECLARE v_jefe_id INT DEFAULT NULL;
-    DECLARE v_rol_id INT DEFAULT 0;
-    DECLARE v_mod_id INT DEFAULT 0;
+    DECLARE v_usr_id INT DEFAULT 1;
+    DECLARE v_rol_id INT DEFAULT 2;
     DECLARE v_rmr_id INT DEFAULT 0;
-    DECLARE v_ev_id INT DEFAULT 0;
     DECLARE v_tipo_p INT DEFAULT 1;
     DECLARE v_cargo_id INT DEFAULT 1;
-    DECLARE v_banco_id INT DEFAULT 1;
-    DECLARE v_dep_id INT DEFAULT 1;
-    DECLARE v_cn_id INT DEFAULT 1;
-    DECLARE v_par_id INT DEFAULT 1;
-    DECLARE v_pat_id INT DEFAULT 1;
-    DECLARE v_med_id INT DEFAULT 1;
-    DECLARE v_rol_part_id INT DEFAULT 3;
-    DECLARE v_usr_id INT DEFAULT 1;
-    DECLARE v_cnt INT DEFAULT 0;
-    DECLARE v_existe INT DEFAULT 0;
-    DECLARE v_activo TINYINT(1) DEFAULT 1;
+    DECLARE v_jefe_id INT DEFAULT NULL;
 
     DECLARE v_cedula VARCHAR(20);
     DECLARE v_nombre VARCHAR(80);
     DECLARE v_apellido VARCHAR(80);
-    DECLARE v_email VARCHAR(120);
     DECLARE v_estado VARCHAR(20);
     DECLARE v_f_nac DATE;
     DECLARE v_f_ing DATE;
     DECLARE v_f_mppe DATE;
-    DECLARE v_turno VARCHAR(20);
-    DECLARE v_est_civ VARCHAR(20);
-    DECLARE v_sangre VARCHAR(5);
     DECLARE v_sufijo VARCHAR(30);
-    DECLARE v_dia_sem VARCHAR(15);
+    DECLARE v_fecha_ev DATE;
     DECLARE v_h_ini TIME;
     DECLARE v_h_fin TIME;
-    DECLARE v_color VARCHAR(50);
-    DECLARE v_act VARCHAR(150);
-    DECLARE v_fecha_ev DATE;
-    DECLARE v_est_asist VARCHAR(25);
-    DECLARE v_cierre_auto TINYINT(1);
-    DECLARE v_h_ent TIME;
-    DECLARE v_h_sal TIME;
-
-    -- Tablas temporales para resolver IDs reales sin depender de AUTO_INCREMENT fijo
-    DROP TEMPORARY TABLE IF EXISTS `tmp_demo_roles`;
-    DROP TEMPORARY TABLE IF EXISTS `tmp_demo_users`;
-    DROP TEMPORARY TABLE IF EXISTS `tmp_demo_cargos`;
-    DROP TEMPORARY TABLE IF EXISTS `tmp_demo_pers`;
-    DROP TEMPORARY TABLE IF EXISTS `tmp_demo_activos`;
-    DROP TEMPORARY TABLE IF EXISTS `tmp_demo_roles_part`;
-
-    CREATE TEMPORARY TABLE `tmp_demo_roles` (`rn` INT AUTO_INCREMENT PRIMARY KEY, `rol_id` INT NOT NULL);
-    CREATE TEMPORARY TABLE `tmp_demo_users` (`rn` INT AUTO_INCREMENT PRIMARY KEY, `usuario_id` INT NOT NULL);
-    CREATE TEMPORARY TABLE `tmp_demo_cargos` (`rn` INT AUTO_INCREMENT PRIMARY KEY, `cargo_id` INT NOT NULL, `tipo_id` INT NOT NULL);
-    CREATE TEMPORARY TABLE `tmp_demo_pers` (`rn` INT AUTO_INCREMENT PRIMARY KEY, `pid` INT NOT NULL, `tipo_id` INT NOT NULL, `estado` VARCHAR(20));
-    CREATE TEMPORARY TABLE `tmp_demo_activos` (`rn` INT AUTO_INCREMENT PRIMARY KEY, `pid` INT NOT NULL, `tipo_id` INT NOT NULL);
-    CREATE TEMPORARY TABLE `tmp_demo_roles_part` (`rn` INT AUTO_INCREMENT PRIMARY KEY, `rp_id` INT NOT NULL);
 
     START TRANSACTION;
 
-    -- ---------------------------------------------------------------------
-    -- 1. CATÁLOGOS DEMO (SIN ARCHIVOS)
-    -- ---------------------------------------------------------------------
-    INSERT IGNORE INTO `cat_municipios` (`nombre`) VALUES
-    ('San Francisco'), ('Maracaibo'), ('La Cañada de Urdaneta');
-
-    INSERT IGNORE INTO `cat_parroquias` (`cat_municipio_id`, `nombre`)
-    SELECT m.id, p.nom FROM `cat_municipios` m
-    JOIN (
-        SELECT 'San Francisco' AS mun, 'Francisco Ochoa' AS nom UNION ALL
-        SELECT 'San Francisco', 'San Francisco' UNION ALL
-        SELECT 'San Francisco', 'Domitila Flores' UNION ALL
-        SELECT 'San Francisco', 'Los Cortijos' UNION ALL
-        SELECT 'Maracaibo', 'Chiquinquirá' UNION ALL
-        SELECT 'Maracaibo', 'Olegario Villalobos' UNION ALL
-        SELECT 'Maracaibo', 'Cristo de Aranza' UNION ALL
-        SELECT 'Maracaibo', 'Manuel Dagnino' UNION ALL
-        SELECT 'La Cañada de Urdaneta', 'Concepción'
-    ) p ON m.nombre = p.mun;
-
-    INSERT IGNORE INTO `cat_dependencias` (`codigo`, `nombre`) VALUES
-    ('DEP-00892', 'Plantel U.E.N. Luis Urdaneta'),
-    ('DEP-00241', 'Zona Educativa Zulia'),
-    ('DEP-00514', 'Circuito Escolar San Francisco Norte'),
-    ('DEP-00918', 'Coordinación Municipal MPPE');
-
-    INSERT IGNORE INTO `cat_cargos_nominales` (`codigo`, `denominacion`) VALUES
-    ('DOC-I',   'Docente I'),
-    ('DOC-III', 'Docente III'),
-    ('DOC-IV',  'Docente IV'),
-    ('DOC-VI',  'Docente VI'),
-    ('ADM-II',  'Asistente Administrativo II'),
-    ('OBR-I',   'Obrero de Mantenimiento');
-
-    INSERT IGNORE INTO `cat_bancos` (`codigo`, `nombre`) VALUES
-    ('0102', 'Banco de Venezuela'),
-    ('0105', 'Banco Mercantil'),
-    ('0108', 'Banco Provincial'),
-    ('0115', 'Banco Exterior'),
-    ('0134', 'Banesco'),
-    ('0191', 'BNC Banco Nacional de Crédito');
-
-    INSERT IGNORE INTO `cat_cargos_areas` (`cat_tipo_personal_id`, `nombre`, `descripcion`)
-    SELECT t_id, nom, des FROM (
-        SELECT 1 AS t_id, 'Biología' AS nom, 'Cátedra de Ciencias Naturales' AS des UNION ALL
-        SELECT 1, 'Matemáticas', 'Cátedra de Ciencias Exactas' UNION ALL
-        SELECT 1, 'Física', 'Cátedra de Física General' UNION ALL
-        SELECT 1, 'Química', 'Cátedra de Química Orgánica e Inorgánica' UNION ALL
-        SELECT 1, 'Castellano y Literatura', 'Cátedra de Lengua y Comunicación' UNION ALL
-        SELECT 1, 'Inglés', 'Cátedra de Idiomas Extranjeros' UNION ALL
-        SELECT 1, 'Historia y Geografía', 'Cátedra de Ciencias Sociales' UNION ALL
-        SELECT 1, 'Educación Física', 'Deporte y Recreación Escolar' UNION ALL
-        SELECT 2, 'Director/a', 'Dirección General del Plantel' UNION ALL
-        SELECT 2, 'Subdirector/a Académico', 'Subdirección y Evaluación Académica' UNION ALL
-        SELECT 2, 'Secretaría General', 'Atención y Control de Expedientes' UNION ALL
-        SELECT 2, 'Control de Estudios', 'Registro y Certificación de Notas' UNION ALL
-        SELECT 3, 'Mantenimiento General', 'Cuadrilla de Mantenimiento de Planta Física' UNION ALL
-        SELECT 3, 'Vigilancia y Resguardo', 'Custodia y Control de Accesos' UNION ALL
-        SELECT 3, 'Aseo y Jardinería', 'Saneamiento Ambiental y Áreas Verdes'
-    ) src
-    WHERE NOT EXISTS (
-        SELECT 1 FROM `cat_cargos_areas` c
-        WHERE c.cat_tipo_personal_id = src.t_id AND c.nombre = src.nom
-    );
-
-    INSERT IGNORE INTO `cat_patologias` (`tipo`, `nombre`) VALUES
-    ('Alergia', 'Penicilina'),
-    ('Alergia', 'Polvo / Ácaros'),
-    ('Alergia', 'Sulfas'),
-    ('Enfermedad Crónica', 'Hipertensión Arterial'),
-    ('Enfermedad Crónica', 'Diabetes Tipo II'),
-    ('Enfermedad Crónica', 'Asma Bronquial'),
-    ('Condición Especial', 'Miopía / Astigmatismo'),
-    ('Condición Especial', 'Lumbalgia Ocupacional');
-
-    INSERT IGNORE INTO `cat_medicamentos` (`nombre`) VALUES
-    ('Losartán 50mg'),
-    ('Metformina 850mg'),
-    ('Loratadina 10mg'),
-    ('Salbutamol Inhalador'),
-    ('Omeprazol 20mg'),
-    ('Enalapril 20mg'),
-    ('Acetaminofén según indicación');
-
-    INSERT IGNORE INTO `cat_roles_participacion` (`nombre`, `color_badge`, `es_sistema`) VALUES
-    ('Moderador', 'info', 0),
-    ('Relator', 'success', 0),
-    ('Secretario de Acta', 'primary', 0),
-    ('Comisión Logística', 'warning', 0);
-
-    INSERT INTO `tmp_demo_cargos` (`cargo_id`, `tipo_id`)
-    SELECT `id`, `cat_tipo_personal_id` FROM `cat_cargos_areas` ORDER BY `id` ASC;
-
-    INSERT INTO `tmp_demo_roles_part` (`rp_id`)
-    SELECT `id` FROM `cat_roles_participacion` ORDER BY `id` ASC;
-
-    -- ---------------------------------------------------------------------
-    -- 2. ROLES MASIVOS (15 ROLES ADICIONALES CON MATRIZ RBAC REAL)
-    -- ---------------------------------------------------------------------
-    SET v_i = 1;
-    WHILE v_i <= 15 DO
-        SET @r_nom = ELT(v_i,
-            'Subdirector Académico',
-            'Subdirector Administrativo',
-            'Coordinador Pedagógico',
-            'Jefe de Control de Estudios',
-            'Coordinador de Docentes',
-            'Coordinador Administrativo',
-            'Coordinador de Obreros',
-            'Secretaría de Recepción',
-            'Planificador de Horarios',
-            'Auditor Institucional',
-            'Supervisor de Asistencias',
-            'Coordinador de Cronograma',
-            'Analista de Nómina MPPE',
-            'Auxiliar de Secretaría',
-            'Consulta Directiva'
-        );
-
-        SELECT COUNT(*) INTO v_existe FROM `rol` WHERE `nombre_rol` = @r_nom;
-        IF v_existe = 0 THEN
-            INSERT INTO `rol` (`nombre_rol`, `descripcion`)
-            VALUES (@r_nom, CONCAT('Rol operativo demo #', v_i, ' para pruebas RBAC y control por área.'));
-            SET v_rol_id = LAST_INSERT_ID();
-        ELSE
-            SELECT `id` INTO v_rol_id FROM `rol` WHERE `nombre_rol` = @r_nom LIMIT 1;
-        END IF;
-
-        INSERT INTO `tmp_demo_roles` (`rol_id`) VALUES (v_rol_id);
-
-        -- Asignar módulos y permisos válidos (sin incluir /Pages/usuarios_roles.php)
+    -- Asignar permisos RBAC a los 15 roles usando solo IDs numéricos
+    SET v_i = 4;
+    WHILE v_i <= 18 DO
         SET v_j = (v_i MOD 4);
         IF v_j = 0 THEN
-            -- Perfil Docente + Gestión parcial
-            INSERT IGNORE INTO `r_modulo_rol` (`rol_id`, `modulo_id`, `habilitado`) VALUES (v_rol_id, 1, 1), (v_rol_id, 2, 1);
-            SELECT `id` INTO v_rmr_id FROM `r_modulo_rol` WHERE `rol_id` = v_rol_id AND `modulo_id` = 1 LIMIT 1;
-            INSERT IGNORE INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`)
-            SELECT v_rmr_id, v.id, p.id, 1
-            FROM `vistas` v JOIN `permisos` p
-            WHERE v.ruta_acceso IN ('/Pages/dashboard.php', '/Pages/personal.php?tipo=1', '/Pages/organigrama.php')
-              AND p.nombre_permiso IN ('LEER', 'CREAR', 'EDITAR');
+            INSERT INTO `r_modulo_rol` (`rol_id`, `modulo_id`, `habilitado`) VALUES (v_i, 1, 1);
+            SET v_rmr_id = LAST_INSERT_ID();
+            INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`) VALUES
+            (v_rmr_id, 1, 1, 1), (v_rmr_id, 2, 1, 1), (v_rmr_id, 2, 2, 1), (v_rmr_id, 2, 3, 1), (v_rmr_id, 5, 1, 1);
 
-            SELECT `id` INTO v_rmr_id FROM `r_modulo_rol` WHERE `rol_id` = v_rol_id AND `modulo_id` = 2 LIMIT 1;
-            INSERT IGNORE INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`)
-            SELECT v_rmr_id, v.id, p.id, 1
-            FROM `vistas` v JOIN `permisos` p
-            WHERE v.ruta_acceso IN ('/Pages/calendario.php', '/Pages/asistencias.php', '/Pages/cronograma.php')
-              AND p.nombre_permiso IN ('LEER', 'CREAR', 'EDITAR');
+            INSERT INTO `r_modulo_rol` (`rol_id`, `modulo_id`, `habilitado`) VALUES (v_i, 2, 1);
+            SET v_rmr_id = LAST_INSERT_ID();
+            INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`) VALUES
+            (v_rmr_id, 6, 1, 1), (v_rmr_id, 7, 1, 1), (v_rmr_id, 7, 2, 1), (v_rmr_id, 8, 1, 1);
         ELSEIF v_j = 1 THEN
-            -- Perfil Administrativo + Exportación + Auditoría
-            INSERT IGNORE INTO `r_modulo_rol` (`rol_id`, `modulo_id`, `habilitado`) VALUES (v_rol_id, 1, 1), (v_rol_id, 2, 1), (v_rol_id, 3, 1);
-            SELECT `id` INTO v_rmr_id FROM `r_modulo_rol` WHERE `rol_id` = v_rol_id AND `modulo_id` = 1 LIMIT 1;
-            INSERT IGNORE INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`)
-            SELECT v_rmr_id, v.id, p.id, 1
-            FROM `vistas` v JOIN `permisos` p
-            WHERE v.ruta_acceso IN ('/Pages/dashboard.php', '/Pages/personal.php?tipo=2', '/Pages/organigrama.php')
-              AND p.nombre_permiso IN ('LEER', 'CREAR', 'EDITAR', 'EXPORTAR');
+            INSERT INTO `r_modulo_rol` (`rol_id`, `modulo_id`, `habilitado`) VALUES (v_i, 1, 1);
+            SET v_rmr_id = LAST_INSERT_ID();
+            INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`) VALUES
+            (v_rmr_id, 1, 1, 1), (v_rmr_id, 3, 1, 1), (v_rmr_id, 3, 2, 1), (v_rmr_id, 3, 3, 1), (v_rmr_id, 5, 1, 1);
 
-            SELECT `id` INTO v_rmr_id FROM `r_modulo_rol` WHERE `rol_id` = v_rol_id AND `modulo_id` = 2 LIMIT 1;
-            INSERT IGNORE INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`)
-            SELECT v_rmr_id, v.id, p.id, 1
-            FROM `vistas` v JOIN `permisos` p
-            WHERE v.ruta_acceso IN ('/Pages/calendario.php', '/Pages/asistencias.php', '/Pages/cronograma.php')
-              AND p.nombre_permiso IN ('LEER', 'CREAR');
+            INSERT INTO `r_modulo_rol` (`rol_id`, `modulo_id`, `habilitado`) VALUES (v_i, 2, 1);
+            SET v_rmr_id = LAST_INSERT_ID();
+            INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`) VALUES
+            (v_rmr_id, 6, 1, 1), (v_rmr_id, 7, 1, 1), (v_rmr_id, 8, 1, 1);
 
-            SELECT `id` INTO v_rmr_id FROM `r_modulo_rol` WHERE `rol_id` = v_rol_id AND `modulo_id` = 3 LIMIT 1;
-            INSERT IGNORE INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`)
-            SELECT v_rmr_id, v.id, p.id, 1
-            FROM `vistas` v JOIN `permisos` p
-            WHERE (v.ruta_acceso = '/Pages/historial.php' AND p.nombre_permiso = 'LEER')
-               OR (v.ruta_acceso = '/PHP/exportar.php' AND p.nombre_permiso = 'EXPORTAR');
+            INSERT INTO `r_modulo_rol` (`rol_id`, `modulo_id`, `habilitado`) VALUES (v_i, 3, 1);
+            SET v_rmr_id = LAST_INSERT_ID();
+            INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`) VALUES
+            (v_rmr_id, 10, 1, 1), (v_rmr_id, 13, 5, 1);
         ELSEIF v_j = 2 THEN
-            -- Perfil Obrero + Asistencia
-            INSERT IGNORE INTO `r_modulo_rol` (`rol_id`, `modulo_id`, `habilitado`) VALUES (v_rol_id, 1, 1), (v_rol_id, 2, 1);
-            SELECT `id` INTO v_rmr_id FROM `r_modulo_rol` WHERE `rol_id` = v_rol_id AND `modulo_id` = 1 LIMIT 1;
-            INSERT IGNORE INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`)
-            SELECT v_rmr_id, v.id, p.id, 1
-            FROM `vistas` v JOIN `permisos` p
-            WHERE v.ruta_acceso IN ('/Pages/dashboard.php', '/Pages/personal.php?tipo=3')
-              AND p.nombre_permiso IN ('LEER', 'CREAR', 'EDITAR');
+            INSERT INTO `r_modulo_rol` (`rol_id`, `modulo_id`, `habilitado`) VALUES (v_i, 1, 1);
+            SET v_rmr_id = LAST_INSERT_ID();
+            INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`) VALUES
+            (v_rmr_id, 1, 1, 1), (v_rmr_id, 4, 1, 1), (v_rmr_id, 4, 2, 1), (v_rmr_id, 4, 3, 1);
 
-            SELECT `id` INTO v_rmr_id FROM `r_modulo_rol` WHERE `rol_id` = v_rol_id AND `modulo_id` = 2 LIMIT 1;
-            INSERT IGNORE INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`)
-            SELECT v_rmr_id, v.id, p.id, 1
-            FROM `vistas` v JOIN `permisos` p
-            WHERE v.ruta_acceso IN ('/Pages/asistencias.php', '/Pages/calendario.php')
-              AND p.nombre_permiso IN ('LEER', 'CREAR');
+            INSERT INTO `r_modulo_rol` (`rol_id`, `modulo_id`, `habilitado`) VALUES (v_i, 2, 1);
+            SET v_rmr_id = LAST_INSERT_ID();
+            INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`) VALUES
+            (v_rmr_id, 6, 1, 1), (v_rmr_id, 7, 1, 1), (v_rmr_id, 7, 2, 1);
         ELSE
-            -- Perfil Consulta General (Solo lectura)
-            INSERT IGNORE INTO `r_modulo_rol` (`rol_id`, `modulo_id`, `habilitado`) VALUES (v_rol_id, 1, 1), (v_rol_id, 2, 1), (v_rol_id, 3, 1);
-            SELECT `id` INTO v_rmr_id FROM `r_modulo_rol` WHERE `rol_id` = v_rol_id AND `modulo_id` = 1 LIMIT 1;
-            INSERT IGNORE INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`)
-            SELECT v_rmr_id, v.id, p.id, 1
-            FROM `vistas` v JOIN `permisos` p
-            WHERE v.modulo_id = 1 AND p.nombre_permiso = 'LEER';
+            INSERT INTO `r_modulo_rol` (`rol_id`, `modulo_id`, `habilitado`) VALUES (v_i, 1, 1);
+            SET v_rmr_id = LAST_INSERT_ID();
+            INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`) VALUES
+            (v_rmr_id, 1, 1, 1), (v_rmr_id, 2, 1, 1), (v_rmr_id, 3, 1, 1), (v_rmr_id, 4, 1, 1), (v_rmr_id, 5, 1, 1);
 
-            SELECT `id` INTO v_rmr_id FROM `r_modulo_rol` WHERE `rol_id` = v_rol_id AND `modulo_id` = 2 LIMIT 1;
-            INSERT IGNORE INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`)
-            SELECT v_rmr_id, v.id, p.id, 1
-            FROM `vistas` v JOIN `permisos` p
-            WHERE v.modulo_id = 2 AND p.nombre_permiso = 'LEER';
+            INSERT INTO `r_modulo_rol` (`rol_id`, `modulo_id`, `habilitado`) VALUES (v_i, 2, 1);
+            SET v_rmr_id = LAST_INSERT_ID();
+            INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`) VALUES
+            (v_rmr_id, 6, 1, 1), (v_rmr_id, 7, 1, 1), (v_rmr_id, 8, 1, 1);
 
-            SELECT `id` INTO v_rmr_id FROM `r_modulo_rol` WHERE `rol_id` = v_rol_id AND `modulo_id` = 3 LIMIT 1;
-            INSERT IGNORE INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`)
-            SELECT v_rmr_id, v.id, p.id, 1
-            FROM `vistas` v JOIN `permisos` p
-            WHERE v.ruta_acceso IN ('/Pages/historial.php', '/Pages/configuracion.php') AND p.nombre_permiso = 'LEER';
+            INSERT INTO `r_modulo_rol` (`rol_id`, `modulo_id`, `habilitado`) VALUES (v_i, 3, 1);
+            SET v_rmr_id = LAST_INSERT_ID();
+            INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `permitido`) VALUES
+            (v_rmr_id, 10, 1, 1), (v_rmr_id, 11, 1, 1);
         END IF;
 
         SET v_i = v_i + 1;
     END WHILE;
 
-    -- ---------------------------------------------------------------------
-    -- 3. USUARIOS MASIVOS (45 USUARIOS DEMO VINCULADOS A LOS ROLES)
-    -- ---------------------------------------------------------------------
+    -- Insertar 45 usuarios demo (IDs 4 al 48)
     SET v_i = 1;
     WHILE v_i <= 45 DO
-        SET @u_nom = CONCAT('demo_usr_', LPAD(v_i, 2, '0'));
-        SET @u_em  = CONCAT('demo_usr_', LPAD(v_i, 2, '0'), '@urdaneta.edu.ve');
-        SET v_activo = IF(v_i MOD 11 = 0, 0, 1);
-
-        SELECT COUNT(*) INTO v_existe FROM `usuario` WHERE `nombre` = @u_nom OR `email` = @u_em;
-        IF v_existe = 0 THEN
-            INSERT INTO `usuario` (`nombre`, `email`, `password_hash`, `activo`)
-            VALUES (@u_nom, @u_em, '__PENDING_BCRYPT__', v_activo);
-            SET v_usr_id = LAST_INSERT_ID();
-        ELSE
-            SELECT `id` INTO v_usr_id FROM `usuario` WHERE `nombre` = @u_nom LIMIT 1;
+        SET v_usr_id = v_i + 3;
+        IF v_i MOD 5 = 0 THEN SET v_rol_id = 2;
+        ELSEIF v_i MOD 7 = 0 THEN SET v_rol_id = 3;
+        ELSE SET v_rol_id = 4 + ((v_i - 1) MOD 15);
         END IF;
 
-        INSERT INTO `tmp_demo_users` (`usuario_id`) VALUES (v_usr_id);
+        INSERT INTO `usuario` (`id`, `nombre`, `email`, `password_hash`, `activo`)
+        VALUES (
+            v_usr_id,
+            CONCAT('demo_usr_', LPAD(v_i, 2, '0')),
+            CONCAT('demo_usr_', LPAD(v_i, 2, '0'), '@urdaneta.edu.ve'),
+            '__PENDING_BCRYPT__',
+            IF(v_i MOD 11 = 0, 0, 1)
+        );
 
-        IF v_i MOD 5 = 0 THEN
-            SET v_rol_id = 2; -- Gestor
-        ELSEIF v_i MOD 7 = 0 THEN
-            SET v_rol_id = 3; -- Operador
-        ELSE
-            SELECT `rol_id` INTO v_rol_id FROM `tmp_demo_roles` WHERE `rn` = ((v_i - 1) MOD 15) + 1 LIMIT 1;
-        END IF;
-
-        INSERT IGNORE INTO `r_usuario_rol` (`usuario_id`, `rol_id`) VALUES (v_usr_id, v_rol_id);
+        INSERT INTO `r_usuario_rol` (`usuario_id`, `rol_id`) VALUES (v_usr_id, v_rol_id);
         SET v_i = v_i + 1;
     END WHILE;
 
-    -- ---------------------------------------------------------------------
-    -- 4. PERSONAL MASIVO (150 TRABAJADORES EN 3FN SIN ARCHIVOS)
-    -- ---------------------------------------------------------------------
+    -- Insertar 150 trabajadores (IDs 1 al 150)
     SET v_i = 1;
     WHILE v_i <= 150 DO
         SET v_cedula = CAST(11500000 + (v_i * 7319) AS CHAR);
         SET v_nombre = CONCAT(
-            ELT(((v_i - 1) MOD 20) + 1,
-                'María', 'José', 'Carlos', 'Ana', 'Luis',
-                'Carmen', 'Pedro', 'Laura', 'Miguel', 'Rosa',
-                'Andrés', 'Elena', 'Jorge', 'Patricia', 'Rafael',
-                'Lucía', 'Gabriel', 'Sofía', 'Daniel', 'Beatriz'
-            ),
+            ELT(((v_i - 1) MOD 20) + 1, 'María', 'José', 'Carlos', 'Ana', 'Luis', 'Carmen', 'Pedro', 'Laura', 'Miguel', 'Rosa', 'Andrés', 'Elena', 'Jorge', 'Patricia', 'Rafael', 'Lucía', 'Gabriel', 'Sofía', 'Daniel', 'Beatriz'),
             ' ',
-            ELT(((v_i + 3) MOD 12) + 1,
-                'José', 'Elena', 'Alberto', 'Sofía', 'Gregorio', 'Luisa',
-                'Antonio', 'Carolina', 'Enrique', 'Valentina', 'Eduardo', 'Isabel'
-            )
+            ELT(((v_i + 3) MOD 12) + 1, 'José', 'Elena', 'Alberto', 'Sofía', 'Gregorio', 'Luisa', 'Antonio', 'Carolina', 'Enrique', 'Valentina', 'Eduardo', 'Isabel')
         );
         SET v_apellido = CONCAT(
-            ELT(((v_i - 1) MOD 20) + 1,
-                'González', 'Rodríguez', 'Pérez', 'Méndez', 'Fernández',
-                'Briceño', 'Urdaneta', 'Quintero', 'Villalobos', 'Morales',
-                'Pirela', 'Rojas', 'Sánchez', 'Alarcón', 'Arrias',
-                'Castellano', 'Chacín', 'Finol', 'Atencio', 'Nava'
-            ),
+            ELT(((v_i - 1) MOD 20) + 1, 'González', 'Rodríguez', 'Pérez', 'Méndez', 'Fernández', 'Briceño', 'Urdaneta', 'Quintero', 'Villalobos', 'Morales', 'Pirela', 'Rojas', 'Sánchez', 'Alarcón', 'Arrias', 'Castellano', 'Chacín', 'Finol', 'Atencio', 'Nava'),
             ' ',
-            ELT(((v_i + 7) MOD 15) + 1,
-                'Rincón', 'Boscan', 'Fuenmayor', 'Portillo', 'Parra',
-                'Gutiérrez', 'Vílchez', 'Montiel', 'Pacheco', 'Márquez',
-                'Romero', 'Soto', 'Camuña', 'Velázquez', 'Iriarte'
-            )
+            ELT(((v_i + 7) MOD 15) + 1, 'Rincón', 'Boscan', 'Fuenmayor', 'Portillo', 'Parra', 'Gutiérrez', 'Vílchez', 'Montiel', 'Pacheco', 'Márquez', 'Romero', 'Soto', 'Camuña', 'Velázquez', 'Iriarte')
         );
 
-        -- Cumpleaños distribuidos (incluyendo mes actual y día de hoy)
         IF v_i <= 4 THEN
             SET v_f_nac = DATE_SUB(CURDATE(), INTERVAL (30 + v_i * 4) YEAR);
         ELSEIF v_i <= 16 THEN
@@ -360,328 +264,192 @@ BEGIN
         SET v_f_ing  = DATE_SUB(CURDATE(), INTERVAL ((v_i * 47) MOD 4500) + 60 DAY);
         SET v_f_mppe = DATE_SUB(v_f_ing, INTERVAL (v_i MOD 4) YEAR);
 
-        IF v_i <= 124 THEN
-            SET v_estado = 'Activo';
-        ELSEIF v_i <= 133 THEN
-            SET v_estado = 'Permiso';
-        ELSEIF v_i <= 140 THEN
-            SET v_estado = 'Reposo';
-        ELSEIF v_i <= 145 THEN
-            SET v_estado = 'Jubilado';
-        ELSE
-            SET v_estado = 'Inactivo';
+        IF v_i <= 124 THEN SET v_estado = 'Activo';
+        ELSEIF v_i <= 133 THEN SET v_estado = 'Permiso';
+        ELSEIF v_i <= 140 THEN SET v_estado = 'Reposo';
+        ELSEIF v_i <= 145 THEN SET v_estado = 'Jubilado';
+        ELSE SET v_estado = 'Inactivo';
         END IF;
 
-        -- Seleccionar usuario creador
-        SELECT `usuario_id` INTO v_usr_id FROM `tmp_demo_users` WHERE `rn` = ((v_i - 1) MOD 45) + 1 LIMIT 1;
+        SET v_usr_id = 4 + ((v_i - 1) MOD 45);
 
-        SELECT COUNT(*) INTO v_existe FROM `personal` WHERE `cedula` = v_cedula;
-        IF v_existe = 0 THEN
-            INSERT INTO `personal` (`cedula`, `nombres`, `apellidos`, `fecha_nacimiento`, `fecha_ingreso`, `estado_laboral`, `usuario_id`)
-            VALUES (v_cedula, v_nombre, v_apellido, v_f_nac, v_f_ing, v_estado, v_usr_id);
-            SET v_pid = LAST_INSERT_ID();
-        ELSE
-            SELECT `id` INTO v_pid FROM `personal` WHERE `cedula` = v_cedula LIMIT 1;
-        END IF;
+        INSERT INTO `personal` (`id`, `cedula`, `nombres`, `apellidos`, `fecha_nacimiento`, `fecha_ingreso`, `estado_laboral`, `usuario_id`)
+        VALUES (v_i, v_cedula, v_nombre, v_apellido, v_f_nac, v_f_ing, v_estado, v_usr_id);
 
-        -- Elegir cargo acorde (50% Docentes, 20% Admin, 30% Obrero)
+        -- Distribución de cargos (Docentes IDs 4..11, Admins IDs 12..15, Obreros IDs 16..18)
         IF (v_i MOD 10) IN (1, 2, 3, 4, 5) THEN
             SET v_tipo_p = 1;
+            SET v_cargo_id = 4 + ((v_i - 1) MOD 8);
         ELSEIF (v_i MOD 10) IN (6, 7) THEN
             SET v_tipo_p = 2;
+            SET v_cargo_id = 12 + ((v_i - 1) MOD 4);
         ELSE
             SET v_tipo_p = 3;
+            SET v_cargo_id = 16 + ((v_i - 1) MOD 3);
         END IF;
 
-        SELECT COUNT(*) INTO v_cnt FROM `tmp_demo_cargos` WHERE `tipo_id` = v_tipo_p;
-        SET v_k = (v_i MOD v_cnt);
-        SELECT `cargo_id` INTO v_cargo_id FROM `tmp_demo_cargos` WHERE `tipo_id` = v_tipo_p LIMIT v_k, 1;
-
-        -- Para el 20% de personal, simular un cargo anterior finalizado (historial)
+        -- Cargo vigente y cargo anterior simulado
         IF v_i MOD 5 = 0 THEN
             INSERT INTO `personal_cargos` (`personal_id`, `cat_cargo_area_id`, `fecha_asignacion`, `estado_cargo`)
-            VALUES (v_pid, v_cargo_id, DATE_SUB(v_f_ing, INTERVAL 2 YEAR), 'Finalizado');
+            VALUES (v_i, v_cargo_id, DATE_SUB(v_f_ing, INTERVAL 2 YEAR), 'Finalizado');
         END IF;
-
-        IF NOT EXISTS (SELECT 1 FROM `personal_cargos` WHERE `personal_id` = v_pid AND `estado_cargo` = 'Vigente') THEN
-            INSERT INTO `personal_cargos` (`personal_id`, `cat_cargo_area_id`, `fecha_asignacion`, `estado_cargo`)
-            VALUES (v_pid, v_cargo_id, v_f_ing, 'Vigente');
-        END IF;
-
-        INSERT INTO `tmp_demo_pers` (`pid`, `tipo_id`, `estado`) VALUES (v_pid, v_tipo_p, v_estado);
-        IF v_estado = 'Activo' THEN
-            INSERT INTO `tmp_demo_activos` (`pid`, `tipo_id`) VALUES (v_pid, v_tipo_p);
-        END IF;
+        INSERT INTO `personal_cargos` (`personal_id`, `cat_cargo_area_id`, `fecha_asignacion`, `estado_cargo`)
+        VALUES (v_i, v_cargo_id, v_f_ing, 'Vigente');
 
         -- Contactos
-        SET v_email = CONCAT('p', v_cedula, '@urdaneta.edu.ve');
-        DELETE FROM `personal_contactos` WHERE `personal_id` = v_pid;
         INSERT INTO `personal_contactos` (`personal_id`, `tipo_contacto`, `valor`) VALUES
-        (v_pid, 'Teléfono Personal', CONCAT(ELT((v_i MOD 4) + 1, '0414', '0424', '0412', '0416'), '-', LPAD(6000000 + v_i * 4123, 7, '0'))),
-        (v_pid, 'Email', v_email),
-        (v_pid, 'Dirección Habitación', CONCAT('Sector ', ELT((v_i MOD 5) + 1, 'Sierra Maestra', 'Corito', 'San Felipe', 'La Polar', 'El Manzanillo'), ', Av. ', (10 + (v_i MOD 25)), ' con Calle ', (1 + (v_i MOD 15))));
+        (v_i, 'Teléfono Personal', CONCAT(ELT((v_i MOD 4) + 1, '0414', '0424', '0412', '0416'), '-', LPAD(6000000 + v_i * 4123, 7, '0'))),
+        (v_i, 'Email', CONCAT('p', v_cedula, '@urdaneta.edu.ve')),
+        (v_i, 'Dirección Habitación', CONCAT('Sector ', ELT((v_i MOD 5) + 1, 'Sierra Maestra', 'Corito', 'San Felipe', 'La Polar', 'El Manzanillo'), ', Av. ', (10 + (v_i MOD 25)), ' con Calle ', (1 + (v_i MOD 15))));
 
-        -- Datos adicionales en 3FN (cuenta_sufijo de 16 dígitos sin repetir prefijo bancario)
-        SELECT COUNT(*) INTO v_cnt FROM `cat_bancos`;
-        SET v_k = (v_i MOD v_cnt);
-        SELECT `id` INTO v_banco_id FROM `cat_bancos` ORDER BY `id` ASC LIMIT v_k, 1;
-
-        SELECT COUNT(*) INTO v_cnt FROM `cat_dependencias`;
-        SET v_k = (v_i MOD v_cnt);
-        SELECT `id` INTO v_dep_id FROM `cat_dependencias` ORDER BY `id` ASC LIMIT v_k, 1;
-
-        SELECT COUNT(*) INTO v_cnt FROM `cat_cargos_nominales`;
-        SET v_k = (v_i MOD v_cnt);
-        SELECT `id` INTO v_cn_id FROM `cat_cargos_nominales` ORDER BY `id` ASC LIMIT v_k, 1;
-
-        SELECT COUNT(*) INTO v_cnt FROM `cat_parroquias`;
-        SET v_k = (v_i MOD v_cnt);
-        SELECT `id` INTO v_par_id FROM `cat_parroquias` ORDER BY `id` ASC LIMIT v_k, 1;
-
-        SET v_est_civ = ELT((v_i MOD 5) + 1, 'Soltero/a', 'Casado/a', 'Divorciado/a', 'Viudo/a', 'Concubinato');
-        SET v_turno   = ELT((v_i MOD 5) + 1, 'Mañana', 'Tarde', 'Completo', 'Integral', 'Nocturno');
-        SET v_sangre  = ELT((v_i MOD 8) + 1, 'O+', 'A+', 'B+', 'O-', 'A-', 'AB+', 'B-', 'AB-');
-        SET v_sufijo  = LPAD(100000000000 + (v_i * 9876543), 16, '0');
-
+        -- Datos adicionales 3FN
+        SET v_sufijo = LPAD(100000000000 + (v_i * 9876543), 16, '0');
         INSERT INTO `personal_datos_adicionales` (
             `personal_id`, `estado_civil`, `cantidad_hijos`, `nivel_academico`, `tipo_sangre`,
             `talla_camisa`, `talla_pantalon`, `talla_calzado`, `cat_banco_id`, `cuenta_sufijo`,
             `etnia`, `fecha_ingreso_mppe`, `cat_dependencia_id`, `turno`, `cat_cargo_nominal_id`,
             `horas_laborales`, `cat_parroquia_id`, `centro_votacion`
         ) VALUES (
-            v_pid, v_est_civ, (v_i MOD 4),
+            v_i,
+            ELT((v_i MOD 5) + 1, 'Soltero/a', 'Casado/a', 'Divorciado/a', 'Viudo/a', 'Concubinato'),
+            (v_i MOD 4),
             ELT((v_i MOD 5) + 1, 'Licenciado/a en Educación', 'Magíster en Gerencia', 'TSU Administración', 'Bachiller en Ciencias', 'Especialista Docente'),
-            v_sangre,
+            ELT((v_i MOD 8) + 1, 'O+', 'A+', 'B+', 'O-', 'A-', 'AB+', 'B-', 'AB-'),
             ELT((v_i MOD 5) + 1, 'S', 'M', 'L', 'XL', 'XXL'),
             ELT((v_i MOD 5) + 1, '28', '30', '32', '34', '36'),
             CAST(36 + (v_i MOD 8) AS CHAR),
-            v_banco_id, v_sufijo,
+            1 + (v_i MOD 6),
+            v_sufijo,
             ELT((v_i MOD 4) + 1, 'No Aplica', 'Wayúu', 'Añú', 'No Aplica'),
-            v_f_mppe, v_dep_id, v_turno, v_cn_id,
+            v_f_mppe,
+            1 + (v_i MOD 4),
+            ELT((v_i MOD 5) + 1, 'Mañana', 'Tarde', 'Completo', 'Integral', 'Nocturno'),
+            1 + (v_i MOD 6),
             IF(v_tipo_p = 1, 36, 40),
-            v_par_id,
+            1 + (v_i MOD 9),
             ELT((v_i MOD 4) + 1, 'U.E.N. Luis Urdaneta', 'E.B.N. Josefina de Acosta', 'E.B.N. Francisco Ochoa', 'U.E.N. San Francisco')
-        )
-        ON DUPLICATE KEY UPDATE `cat_banco_id` = VALUES(`cat_banco_id`), `cuenta_sufijo` = VALUES(`cuenta_sufijo`);
+        );
 
-        -- Patologías y Medicamentos independientes (3FN) en ~40% del personal
+        -- Patologías y Medicamentos independientes (3FN)
         IF v_i MOD 5 IN (1, 3) THEN
-            SELECT COUNT(*) INTO v_cnt FROM `cat_patologias`;
-            SET v_k = (v_i MOD v_cnt);
-            SELECT `id` INTO v_pat_id FROM `cat_patologias` ORDER BY `id` ASC LIMIT v_k, 1;
             INSERT IGNORE INTO `personal_salud_patologias` (`personal_id`, `cat_patologia_id`, `observaciones`)
-            VALUES (v_pid, v_pat_id, 'Control médico institucional periódico.');
+            VALUES (v_i, 1 + (v_i MOD 8), 'Control médico institucional periódico.');
         END IF;
 
         IF v_i MOD 4 = 1 THEN
-            SELECT COUNT(*) INTO v_cnt FROM `cat_medicamentos`;
-            SET v_k = (v_i MOD v_cnt);
-            SELECT `id` INTO v_med_id FROM `cat_medicamentos` ORDER BY `id` ASC LIMIT v_k, 1;
             INSERT IGNORE INTO `personal_medicamentos` (`personal_id`, `cat_medicamento_id`, `observaciones`)
-            VALUES (v_pid, v_med_id, 'Tratamiento permanente');
+            VALUES (v_i, 1 + (v_i MOD 7), 'Tratamiento permanente');
         END IF;
 
         SET v_i = v_i + 1;
     END WHILE;
 
-    -- ---------------------------------------------------------------------
-    -- 5. ORGANIGRAMA MASIVO (80 NODOS EN 4 NIVELES, SIN CICLOS)
-    -- ---------------------------------------------------------------------
-    DELETE FROM `organigrama_jerarquia`;
-
-    SELECT COUNT(*) INTO v_cnt FROM `tmp_demo_activos`;
-    IF v_cnt > 80 THEN SET v_cnt = 80; END IF;
-
+    -- Organigrama: 80 nodos (trabajadores activos del 1 al 80)
     SET v_i = 1;
-    WHILE v_i <= v_cnt DO
-        SELECT `pid` INTO v_pid FROM `tmp_demo_activos` WHERE `rn` = v_i LIMIT 1;
-        SELECT `usuario_id` INTO v_usr_id FROM `tmp_demo_users` WHERE `rn` = ((v_i - 1) MOD 45) + 1 LIMIT 1;
-
-        IF v_i = 1 THEN
-            SET v_jefe_id = NULL; -- Director / Nodo Raíz
-        ELSEIF v_i BETWEEN 2 AND 5 THEN
-            SELECT `pid` INTO v_jefe_id FROM `tmp_demo_activos` WHERE `rn` = 1 LIMIT 1; -- 4 Subdirectores/Coordinadores
-        ELSEIF v_i BETWEEN 6 AND 17 THEN
-            SELECT `pid` INTO v_jefe_id FROM `tmp_demo_activos` WHERE `rn` = (2 + ((v_i - 6) MOD 4)) LIMIT 1; -- 12 Jefes de Área
-        ELSE
-            SELECT `pid` INTO v_jefe_id FROM `tmp_demo_activos` WHERE `rn` = (6 + ((v_i - 18) MOD 12)) LIMIT 1; -- Resto subordinados
+    WHILE v_i <= 80 DO
+        IF v_i = 1 THEN SET v_jefe_id = NULL;
+        ELSEIF v_i BETWEEN 2 AND 5 THEN SET v_jefe_id = 1;
+        ELSEIF v_i BETWEEN 6 AND 17 THEN SET v_jefe_id = 2 + ((v_i - 6) MOD 4);
+        ELSE SET v_jefe_id = 6 + ((v_i - 18) MOD 12);
         END IF;
 
         INSERT INTO `organigrama_jerarquia` (`personal_id`, `personal_jefe_id`, `usuario_id`, `estado_jerarquia`)
-        VALUES (v_pid, v_jefe_id, v_usr_id, 'Vigente');
-
+        VALUES (v_i, v_jefe_id, 4 + ((v_i - 1) MOD 45), 'Vigente');
         SET v_i = v_i + 1;
     END WHILE;
 
-    -- ---------------------------------------------------------------------
-    -- 6. HORARIOS LABORALES MASIVOS (210 BLOQUES DE LUNES A SÁBADO)
-    -- ---------------------------------------------------------------------
+    -- Horarios: 210 bloques
     SET v_i = 1;
     WHILE v_i <= 210 DO
-        SELECT COUNT(*) INTO v_cnt FROM `tmp_demo_activos`;
-        SET v_j = ((v_i - 1) MOD v_cnt) + 1;
-        SELECT `pid`, `tipo_id` INTO v_pid, v_tipo_p FROM `tmp_demo_activos` WHERE `rn` = v_j LIMIT 1;
-        SELECT `usuario_id` INTO v_usr_id FROM `tmp_demo_users` WHERE `rn` = ((v_i - 1) MOD 45) + 1 LIMIT 1;
-
-        SET v_dia_sem = ELT(((v_i - 1) MOD 6) + 1, 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado');
+        SET v_pid = 1 + ((v_i - 1) MOD 124);
         SET v_k = (v_i MOD 4);
-        IF v_k = 0 THEN
-            SET v_h_ini = '07:00:00'; SET v_h_fin = '10:30:00';
-        ELSEIF v_k = 1 THEN
-            SET v_h_ini = '10:30:00'; SET v_h_fin = '13:00:00';
-        ELSEIF v_k = 2 THEN
-            SET v_h_ini = '13:00:00'; SET v_h_fin = '15:30:00';
-        ELSE
-            SET v_h_ini = '15:30:00'; SET v_h_fin = '18:00:00';
-        END IF;
-
-        IF v_tipo_p = 1 THEN
-            SET v_act   = ELT((v_i MOD 5) + 1, 'Cátedra Media General', 'Evaluación Académica', 'Laboratorio de Ciencias', 'Consejo de Sección', 'Tutoría Estudiantil');
-            SET v_color = ELT((v_i MOD 2) + 1, 'bg-primary', 'bg-success');
-        ELSEIF v_tipo_p = 2 THEN
-            SET v_act   = ELT((v_i MOD 4) + 1, 'Control de Expedientes MPPE', 'Atención al Representante', 'Gestión Administrativa', 'Archivo y Certificaciones');
-            SET v_color = 'bg-secondary';
-        ELSE
-            SET v_act   = ELT((v_i MOD 4) + 1, 'Mantenimiento de Aulas', 'Guardia y Vigilancia', 'Limpieza de Pasillos y Patio', 'Reparaciones Generales');
-            SET v_color = ELT((v_i MOD 2) + 1, 'bg-warning text-dark', 'bg-danger');
+        IF v_k = 0 THEN SET v_h_ini = '07:00:00'; SET v_h_fin = '10:30:00';
+        ELSEIF v_k = 1 THEN SET v_h_ini = '10:30:00'; SET v_h_fin = '13:00:00';
+        ELSEIF v_k = 2 THEN SET v_h_ini = '13:00:00'; SET v_h_fin = '15:30:00';
+        ELSE SET v_h_ini = '15:30:00'; SET v_h_fin = '18:00:00';
         END IF;
 
         INSERT INTO `horarios_laborales` (`personal_id`, `dia_semana`, `hora_inicio`, `hora_fin`, `actividad`, `color_fondo`, `usuario_id`)
-        VALUES (v_pid, v_dia_sem, v_h_ini, v_h_fin, v_act, v_color, v_usr_id);
-
+        VALUES (
+            v_pid,
+            ELT(((v_i - 1) MOD 6) + 1, 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'),
+            v_h_ini, v_h_fin,
+            CONCAT('Actividad Académica/Laboral #', v_i),
+            ELT((v_i MOD 4) + 1, 'bg-primary', 'bg-success', 'bg-warning text-dark', 'bg-secondary'),
+            4 + ((v_i - 1) MOD 45)
+        );
         SET v_i = v_i + 1;
     END WHILE;
 
-    -- ---------------------------------------------------------------------
-    -- 7. CRONOGRAMA MASIVO (30 EVENTOS + ~210 PARTICIPANTES)
-    -- ---------------------------------------------------------------------
-    SELECT COUNT(*) INTO v_cnt FROM `tmp_demo_activos`;
+    -- Cronograma: 30 eventos con 7 participantes cada uno
     SET v_i = 1;
     WHILE v_i <= 30 DO
-        SET v_fecha_ev = DATE_ADD(CURDATE(), INTERVAL (v_i - 8) DAY);
-        SET v_h_ini    = SEC_TO_TIME((8 + (v_i MOD 7)) * 3600);
-        SET v_h_fin    = SEC_TO_TIME((10 + (v_i MOD 7)) * 3600);
-        SELECT `usuario_id` INTO v_usr_id FROM `tmp_demo_users` WHERE `rn` = ((v_i - 1) MOD 45) + 1 LIMIT 1;
-
-        INSERT INTO `cronograma_eventos` (`fecha`, `hora_inicio`, `hora_fin`, `titulo`, `descripcion`, `usuario_id`)
+        INSERT INTO `cronograma_eventos` (`id`, `fecha`, `hora_inicio`, `hora_fin`, `titulo`, `descripcion`, `usuario_id`)
         VALUES (
-            v_fecha_ev, v_h_ini, v_h_fin,
-            CONCAT(
-                ELT(((v_i - 1) MOD 6) + 1,
-                    'Consejo Técnico Docente',
-                    'Jornada de Actualización MPPE',
-                    'Mantenimiento Preventivo Institucional',
-                    'Reunión de Coordinación Pedagógica',
-                    'Mesa de Trabajo Administrativa',
-                    'Asamblea Comunitaria Escolar'
-                ),
-                ' #', v_i
-            ),
-            CONCAT('Actividad institucional programada para el seguimiento operativo del plantel (Sesión Demo ', v_i, ').'),
-            v_usr_id
+            v_i,
+            DATE_ADD(CURDATE(), INTERVAL (v_i - 8) DAY),
+            SEC_TO_TIME((8 + (v_i MOD 7)) * 3600),
+            SEC_TO_TIME((10 + (v_i MOD 7)) * 3600),
+            CONCAT(ELT(((v_i - 1) MOD 6) + 1, 'Consejo Técnico Docente', 'Jornada de Actualización MPPE', 'Mantenimiento Preventivo Institucional', 'Reunión de Coordinación Pedagógica', 'Mesa de Trabajo Administrativa', 'Asamblea Comunitaria Escolar'), ' #', v_i),
+            CONCAT('Actividad institucional demo #', v_i),
+            4 + ((v_i - 1) MOD 45)
         );
-        SET v_ev_id = LAST_INSERT_ID();
 
-        -- 7 participantes por evento con roles individuales variados
         SET v_j = 1;
         WHILE v_j <= 7 DO
-            SET v_k = (((v_i * 7) + v_j) MOD v_cnt) + 1;
-            SELECT `pid` INTO v_pid FROM `tmp_demo_activos` WHERE `rn` = v_k LIMIT 1;
-
-            SELECT COUNT(*) INTO v_existe FROM `tmp_demo_roles_part`;
-            SELECT `rp_id` INTO v_rol_part_id FROM `tmp_demo_roles_part` WHERE `rn` = (((v_i + v_j) MOD v_existe) + 1) LIMIT 1;
-
             INSERT IGNORE INTO `cronograma_participantes` (`cronograma_evento_id`, `personal_id`, `cat_rol_participacion_id`)
-            VALUES (v_ev_id, v_pid, v_rol_part_id);
-
+            VALUES (
+                v_i,
+                1 + (((v_i * 7) + v_j) MOD 124),
+                1 + (((v_i + v_j) MOD 8))
+            );
             SET v_j = v_j + 1;
         END WHILE;
 
         SET v_i = v_i + 1;
     END WHILE;
 
-    -- ---------------------------------------------------------------------
-    -- 8. ASISTENCIAS MASIVAS (ÚLTIMOS 14 DÍAS PARA ACTIVOS = ~1,500 REGISTROS)
-    -- ---------------------------------------------------------------------
-    SELECT COUNT(*) INTO v_cnt FROM `tmp_demo_activos`;
+    -- Asistencias: 14 días para los primeros 124 trabajadores activos
     SET v_i = 0;
     WHILE v_i <= 13 DO
         SET v_fecha_ev = DATE_SUB(CURDATE(), INTERVAL v_i DAY);
         SET v_j = 1;
-        WHILE v_j <= v_cnt DO
-            -- Dejar ~10% sin marcar hoy para pruebas en vivo de barra rápida y cierre
+        WHILE v_j <= 124 DO
             IF NOT (v_i = 0 AND v_j MOD 10 = 0) THEN
-                SELECT `pid` INTO v_pid FROM `tmp_demo_activos` WHERE `rn` = v_j LIMIT 1;
-                SELECT `usuario_id` INTO v_usr_id FROM `tmp_demo_users` WHERE `rn` = ((v_j - 1) MOD 45) + 1 LIMIT 1;
                 SET v_k = (v_i + v_j) MOD 20;
-
-                IF v_k <= 14 THEN
-                    SET v_est_asist   = 'Presente';
-                    SET v_h_ent       = MAKETIME(7, (v_j MOD 25), 0);
-                    SET v_h_sal       = IF(v_i = 0 AND v_j MOD 3 = 0, NULL, MAKETIME(16 + (v_j MOD 2), (v_j * 7) MOD 50, 0));
-                    SET v_cierre_auto = 0;
-                    SET @obs_asist    = 'Jornada regular cumplida.';
-                ELSEIF v_k <= 16 THEN
-                    SET v_est_asist   = 'Retardo';
-                    SET v_h_ent       = MAKETIME(8, 5 + (v_j MOD 35), 0);
-                    SET v_h_sal       = IF(v_i = 0, NULL, MAKETIME(17, 30, 0));
-                    SET v_cierre_auto = 0;
-                    SET @obs_asist    = 'Ingreso con retardo justificado por transporte.';
-                ELSEIF v_k = 17 THEN
-                    SET v_est_asist   = 'Falta Justificada';
-                    SET v_h_ent       = NULL;
-                    SET v_h_sal       = NULL;
-                    SET v_cierre_auto = 0;
-                    SET @obs_asist    = 'Permiso institucional / constancia médica.';
-                ELSE
-                    SET v_est_asist   = 'Ausente';
-                    SET v_h_ent       = NULL;
-                    SET v_h_sal       = NULL;
-                    SET v_cierre_auto = IF(v_i > 0, 1, 0);
-                    SET @obs_asist    = IF(v_i > 0, '[Inasistencia automática al finalizar la jornada]', 'Inasistencia sin soporte.');
-                END IF;
-
-                INSERT IGNORE INTO `asistencias` (
-                    `personal_id`, `fecha`, `hora_entrada`, `hora_salida`,
-                    `estado_asistencia`, `cierre_automatico`, `observaciones`, `usuario_id`
-                ) VALUES (
-                    v_pid, v_fecha_ev, v_h_ent, v_h_sal,
-                    v_est_asist, v_cierre_auto, @obs_asist, v_usr_id
+                INSERT INTO `asistencias` (`personal_id`, `fecha`, `hora_entrada`, `hora_salida`, `estado_asistencia`, `cierre_automatico`, `observaciones`, `usuario_id`)
+                VALUES (
+                    v_j,
+                    v_fecha_ev,
+                    IF(v_k <= 14, MAKETIME(7, (v_j MOD 25), 0), IF(v_k <= 16, MAKETIME(8, 5 + (v_j MOD 35), 0), NULL)),
+                    IF(v_k <= 14 AND NOT (v_i = 0 AND v_j MOD 3 = 0), MAKETIME(16 + (v_j MOD 2), (v_j * 7) MOD 50, 0), NULL),
+                    IF(v_k <= 14, 'Presente', IF(v_k <= 16, 'Retardo', IF(v_k = 17, 'Falta Justificada', 'Ausente'))),
+                    IF(v_k > 17 AND v_i > 0, 1, 0),
+                    IF(v_k <= 14, 'Jornada regular cumplida.', IF(v_k <= 16, 'Ingreso con retardo.', IF(v_k = 17, 'Permiso institucional.', 'Inasistencia reportada.'))),
+                    4 + ((v_j - 1) MOD 45)
                 );
             END IF;
-
             SET v_j = v_j + 1;
         END WHILE;
-
         SET v_i = v_i + 1;
     END WHILE;
 
-    -- ---------------------------------------------------------------------
-    -- 9. TRAZAS DE AUDITORÍA DEMO (60 MOVIMIENTOS, SIN DOCUMENTOS)
-    -- ---------------------------------------------------------------------
+    -- 60 registros de auditoría
     SET v_i = 1;
     WHILE v_i <= 60 DO
-        SELECT `usuario_id` INTO v_usr_id FROM `tmp_demo_users` WHERE `rn` = ((v_i - 1) MOD 45) + 1 LIMIT 1;
         INSERT INTO `auditoria_logs` (`usuario_id`, `accion`, `tabla_afectada`, `registro_id`, `detalle`, `fecha_hora`)
         VALUES (
-            v_usr_id,
+            4 + ((v_i - 1) MOD 45),
             ELT((v_i MOD 5) + 1, 'CREAR', 'ACTUALIZAR', 'LOGIN', 'EXPORTAR', 'CREAR'),
             ELT((v_i MOD 5) + 1, 'Personal', 'Asistencias', 'usuario', 'Exportación', 'Cronograma'),
             v_i,
-            CONCAT('Operación de prueba masiva demo #', v_i, ' ejecutada correctamente.'),
+            CONCAT('Operación demo #', v_i, ' registrada en auditoría.'),
             DATE_SUB(NOW(), INTERVAL (60 - v_i) * 15 MINUTE)
         );
         SET v_i = v_i + 1;
     END WHILE;
 
     COMMIT;
-
-    DROP TEMPORARY TABLE IF EXISTS `tmp_demo_roles`;
-    DROP TEMPORARY TABLE IF EXISTS `tmp_demo_users`;
-    DROP TEMPORARY TABLE IF EXISTS `tmp_demo_cargos`;
-    DROP TEMPORARY TABLE IF EXISTS `tmp_demo_pers`;
-    DROP TEMPORARY TABLE IF EXISTS `tmp_demo_activos`;
-    DROP TEMPORARY TABLE IF EXISTS `tmp_demo_roles_part`;
 END$$
 
 DELIMITER ;
