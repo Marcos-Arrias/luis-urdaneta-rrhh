@@ -1,5 +1,6 @@
 -- =========================================================================
 -- SISTEMA DE GESTIÓN DE RRHH - U.E.N. LUIS URDANETA (RBAC + 3FN ESTRICTA)
+-- Instalación limpia desde cero (sin datos de prueba, solo cuentas y estructura)
 -- Compatible con MySQL 8.0+ / MariaDB 10.4+ (XAMPP)
 -- =========================================================================
 
@@ -385,7 +386,7 @@ CREATE TABLE `documentos_enlaces` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- -------------------------------------------------------------------------
--- 4. POBLADO DE CATÁLOGOS BASE Y PARÁMETROS DEL SISTEMA
+-- 4. PARÁMETROS MÍNIMOS DEL SISTEMA Y CATÁLOGOS ESTRUCTURALES
 -- -------------------------------------------------------------------------
 
 INSERT INTO `configuracion_sistema` (`clave`, `valor`, `descripcion`) VALUES
@@ -401,49 +402,13 @@ INSERT INTO `config_dias_cierre` (`id`, `dia_iso`, `nombre_dia`, `abreviatura`, 
 (6, 6, 'Sábado',    'SÁB', 0),
 (7, 7, 'Domingo',   'DOM', 0);
 
-INSERT INTO `cat_municipios` (`id`, `nombre`) VALUES
-(1, 'Maracaibo'), (2, 'San Francisco');
-
-INSERT INTO `cat_parroquias` (`id`, `cat_municipio_id`, `nombre`) VALUES
-(1, 1, 'Chiquinquirá'),
-(2, 1, 'Olegario Villalobos'),
-(3, 2, 'San Francisco');
-
-INSERT INTO `cat_dependencias` (`id`, `codigo`, `nombre`) VALUES
-(1, 'DEP-00241', 'Zona Educativa Zulia'),
-(2, 'DEP-00892', 'Plantel U.E.N Luis Urdaneta');
-
-INSERT INTO `cat_cargos_nominales` (`id`, `codigo`, `denominacion`) VALUES
-(1, 'DOC-IV', 'Docente IV'),
-(2, 'ADM-II', 'Asistente Administrativo II'),
-(3, 'OBR-I', 'Obrero de Mantenimiento');
-
-INSERT INTO `cat_bancos` (`id`, `codigo`, `nombre`) VALUES
-(1, '0102', 'Banco de Venezuela'),
-(2, '0105', 'Banco Mercantil'),
-(3, '0108', 'Banco Provincial'),
-(4, '0134', 'Banesco');
-
 INSERT INTO `cat_tipos_personal` (`id`, `nombre`) VALUES
 (1, 'Docente'), (2, 'Administrativo'), (3, 'Obrero');
 
 INSERT INTO `cat_cargos_areas` (`cat_tipo_personal_id`, `nombre`, `descripcion`) VALUES
-(1, 'Biología', 'Cátedra de Ciencias Naturales'),
-(1, 'Matemáticas', 'Cátedra de Ciencias Exactas'),
-(2, 'Director/a', 'Dirección e Inspección del Plantel'),
-(2, 'Secretaria', 'Atención y Control de Expedientes'),
-(3, 'Mantenimiento General', 'Mantenimiento de Planta Física');
-
-INSERT INTO `cat_patologias` (`id`, `tipo`, `nombre`) VALUES
-(1, 'Alergia', 'Penicilina'),
-(2, 'Enfermedad Crónica', 'Hipertensión Arterial'),
-(3, 'Enfermedad Crónica', 'Diabetes Tipo II'),
-(4, 'Alergia', 'Polvo / Ácaros');
-
-INSERT INTO `cat_medicamentos` (`id`, `nombre`) VALUES
-(1, 'Losartán 50mg'),
-(2, 'Loratadina según indicación'),
-(3, 'Metformina 850mg');
+(1, 'Docente de Aula', 'Docencia general'),
+(2, 'Personal Administrativo', 'Gestión administrativa'),
+(3, 'Mantenimiento General', 'Mantenimiento de planta física');
 
 INSERT INTO `cat_tipos_documentos` (`id`, `clave`, `nombre`) VALUES
 (1, 'CED', 'Cédula de Identidad'),
@@ -461,7 +426,7 @@ INSERT INTO `cat_roles_participacion` (`id`, `nombre`, `color_badge`, `es_sistem
 (4, 'Apoyo', 'warning', 1);
 
 -- -------------------------------------------------------------------------
--- 5. POBLADO DE MATRIZ RBAC JERÁRQUICA
+-- 5. MATRIZ RBAC JERÁRQUICA Y CUENTAS BASE
 -- -------------------------------------------------------------------------
 
 INSERT INTO `rol` (`id`, `nombre_rol`, `descripcion`) VALUES
@@ -546,97 +511,7 @@ INSERT INTO `vistas_permiso` (`r_modulo_rol_id`, `vista_id`, `permiso_id`, `perm
 (7,7,1,1),(7,7,2,1),(7,8,1,1);
 
 -- -------------------------------------------------------------------------
--- 6. DATOS DE PRUEBA DEL NEGOCIO
--- -------------------------------------------------------------------------
-
-INSERT INTO `personal` (`id`, `cedula`, `nombres`, `apellidos`, `fecha_nacimiento`, `fecha_ingreso`, `estado_laboral`, `usuario_id`) VALUES
-(1, '12458963', 'María Elena',   'González de Pérez',    DATE_SUB(CURDATE(), INTERVAL 45 YEAR), '2012-09-16', 'Activo', 1),
-(2, '15789412', 'Carlos Eduardo','Méndez Rojas',         '1984-05-12', '2016-02-01', 'Activo', 1),
-(3, '18234567', 'Ana Sofía',     'Rodríguez Villalobos', '1988-11-20', '2018-10-01', 'Activo', 1),
-(4, '19567123', 'Luis Alberto',  'Fernández Quintero',   '1990-03-08', '2020-01-15', 'Activo', 1),
-(5, '16890321', 'José Gregorio', 'Briceño Morales',      '1982-08-25', '2015-05-10', 'Activo', 1),
-(6, '14321987', 'Carmen Luisa',  'Pirela Soto',          '1979-07-04', '2014-09-15', 'Reposo', 1);
-
-INSERT INTO `personal_cargos` (`personal_id`, `cat_cargo_area_id`, `fecha_asignacion`, `estado_cargo`) VALUES
-(1, 3, '2012-09-16', 'Vigente'),
-(2, 4, '2016-02-01', 'Vigente'),
-(3, 1, '2018-10-01', 'Vigente'),
-(4, 2, '2020-01-15', 'Vigente'),
-(5, 5, '2015-05-10', 'Vigente'),
-(6, 1, '2014-09-15', 'Vigente');
-
-INSERT INTO `personal_contactos` (`personal_id`, `tipo_contacto`, `valor`) VALUES
-(1, 'Teléfono Personal', '0414-6123456'),
-(1, 'Email', 'mgonzalez@urdaneta.edu.ve'),
-(1, 'Dirección Habitación', 'Av. Bella Vista con Calle 72, Maracaibo'),
-(2, 'Teléfono Personal', '0424-6987654'),
-(2, 'Email', 'cmendez@urdaneta.edu.ve'),
-(3, 'Teléfono Personal', '0412-6554433'),
-(3, 'Email', 'arodriguez@urdaneta.edu.ve'),
-(4, 'Teléfono Personal', '0416-6778899'),
-(5, 'Teléfono Personal', '0414-6332211'),
-(6, 'Teléfono Personal', '0426-6112233');
-
-INSERT INTO `personal_datos_adicionales` (
-  `personal_id`, `estado_civil`, `cantidad_hijos`, `nivel_academico`, `tipo_sangre`,
-  `talla_camisa`, `talla_pantalon`, `talla_calzado`, `cat_banco_id`, `cuenta_sufijo`,
-  `etnia`, `fecha_ingreso_mppe`, `cat_dependencia_id`, `turno`, `cat_cargo_nominal_id`,
-  `horas_laborales`, `cat_parroquia_id`, `centro_votacion`
-) VALUES
-(1, 'Casado/a', 2, 'Magíster en Gerencia Educativa', 'O+', 'M', '30', '38', 1, '0111223344556677', 'No Aplica', '2010-09-16', 2, 'Completo', 2, 40, 2, 'U.E.N. Luis Urdaneta'),
-(2, 'Soltero/a', 1, 'TSU en Administración', 'A+', 'L', '32', '41', 2, '0222334455667788', 'No Aplica', '2016-02-01', 2, 'Mañana', 2, 36, 1, 'E.B.N. Francisco Ochoa'),
-(3, 'Soltero/a', 0, 'Licenciada en Educación mención Biología', 'O-', 'S', '28', '37', 3, '0333445566778899', 'Añú', '2018-10-01', 2, 'Mañana', 1, 36, 1, 'Liceo Rafael María Baralt'),
-(4, 'Casado/a', 1, 'Licenciado en Educación mención Matemáticas', 'B+', 'M', '32', '42', 4, '0444556677889900', 'No Aplica', '2020-01-15', 2, 'Tarde', 1, 36, 3, 'U.E. Eduardo Mathías Lossada'),
-(5, 'Concubinato', 3, 'Bachiller en Ciencias', 'O+', 'XL', '36', '43', 1, '0555667788990011', 'Wayúu', '2015-05-10', 2, 'Mañana', 3, 40, 3, 'U.E.N. San Francisco'),
-(6, 'Divorciado/a', 2, 'Licenciada en Educación Integral', 'A+', 'M', '30', '38', 1, '0666778899001122', 'No Aplica', '2014-09-15', 1, 'Tarde', 1, 36, 2, 'U.E.N. Luis Urdaneta');
-
-INSERT INTO `personal_salud_patologias` (`personal_id`, `cat_patologia_id`, `observaciones`) VALUES
-(1, 2, 'Control cardiológico semestral'),
-(3, 1, 'Alergia severa a derivados de penicilina'),
-(5, 4, 'Sensibilidad al polvo'),
-(6, 3, 'En reposo médico preventivo');
-
-INSERT INTO `personal_medicamentos` (`personal_id`, `cat_medicamento_id`) VALUES
-(1, 1),
-(5, 2),
-(6, 3);
-
-INSERT INTO `organigrama_jerarquia` (`personal_id`, `personal_jefe_id`, `usuario_id`, `estado_jerarquia`) VALUES
-(1, NULL, 1, 'Vigente'),
-(2, 1, 1, 'Vigente'),
-(3, 1, 1, 'Vigente'),
-(4, 1, 1, 'Vigente'),
-(5, 2, 1, 'Vigente');
-
-INSERT INTO `horarios_laborales` (`personal_id`, `dia_semana`, `hora_inicio`, `hora_fin`, `actividad`, `color_fondo`, `usuario_id`) VALUES
-(1, 'Lunes',     '07:30:00', '12:00:00', 'Dirección y Atención de Plantel', 'bg-primary', 1),
-(3, 'Lunes',     '07:30:00', '11:30:00', 'Cátedra Biología - 3er Año', 'bg-success', 1),
-(4, 'Martes',    '13:00:00', '17:00:00', 'Cátedra Matemáticas - 4to Año', 'bg-primary', 1),
-(2, 'Miércoles', '07:30:00', '12:30:00', 'Control de Expedientes MPPE', 'bg-secondary', 1),
-(5, 'Jueves',    '07:00:00', '13:00:00', 'Mantenimiento General de Planta Física', 'bg-warning text-dark', 1);
-
-INSERT INTO `cronograma_eventos` (`id`, `fecha`, `hora_inicio`, `hora_fin`, `titulo`, `descripcion`, `usuario_id`) VALUES
-(1, CURDATE(), '09:00:00', '10:30:00', 'Consejo Técnico Docente', 'Evaluación académica y organización de turnos del lapso.', 1),
-(2, DATE_ADD(CURDATE(), INTERVAL 2 DAY), '14:00:00', '16:00:00', 'Actualización de Expedientes MPPE', 'Recepción de títulos y constancias médicas en Secretaría.', 1);
-
-INSERT INTO `cronograma_participantes` (`cronograma_evento_id`, `personal_id`, `cat_rol_participacion_id`) VALUES
-(1, 1, 1),
-(1, 3, 2),
-(1, 4, 3),
-(2, 2, 1),
-(2, 5, 4);
-
-INSERT INTO `asistencias` (`personal_id`, `fecha`, `hora_entrada`, `hora_salida`, `estado_asistencia`, `cierre_automatico`, `observaciones`, `usuario_id`) VALUES
-(1, CURDATE(), '07:15:00', NULL, 'Presente', 0, 'Entrada registrada', 1),
-(2, CURDATE(), '07:25:00', NULL, 'Presente', 0, 'Entrada registrada', 1),
-(3, CURDATE(), '08:12:00', NULL, 'Retardo', 0, 'Retardo justificado', 1),
-(6, CURDATE(), NULL, NULL, 'Falta Justificada', 0, 'Reposo médico vigente', 1);
-
-INSERT INTO `auditoria_logs` (`usuario_id`, `accion`, `tabla_afectada`, `registro_id`, `detalle`) VALUES
-(1, 'CREAR', 'personal', 1, 'Carga inicial de datos de prueba del plantel');
-
--- -------------------------------------------------------------------------
--- 7. VISTAS SQL ANALÍTICAS PARA EL DASHBOARD
+-- 6. VISTAS SQL ANALÍTICAS PARA EL DASHBOARD
 -- -------------------------------------------------------------------------
 
 CREATE OR REPLACE VIEW `vw_resumen_personal_categoria` AS
@@ -663,7 +538,7 @@ SELECT COUNT(*) AS total_documentos, COALESCE(SUM(tamano_bytes), 0) AS total_byt
 FROM documentos;
 
 -- -------------------------------------------------------------------------
--- 8. PROCEDIMIENTO ALMACENADO DINÁMICO Y EVENTO PROGRAMADO DE CIERRE DIARIO
+-- 7. PROCEDIMIENTO ALMACENADO DINÁMICO Y EVENTO PROGRAMADO DE CIERRE DIARIO
 -- -------------------------------------------------------------------------
 
 DELIMITER $$
