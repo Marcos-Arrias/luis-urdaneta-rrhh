@@ -121,18 +121,15 @@ try {
     ]);
 
     // =========================================================================
-    // 1. VERIFICACIÓN LIGERA E INSTALACIÓN AUTOMÁTICA DESDE crud.sql
+    // 1. VERIFICACIÓN DIRECTA E INSTALACIÓN AUTOMÁTICA DESDE crud.sql
     // =========================================================================
     $necesitaInstalar = false;
     try {
         $pdo->exec("USE `$dbname`");
-        if (empty($_SESSION['bd_lista_ok'])) {
-            $pdo->query("SELECT 1 FROM `usuario` LIMIT 1");
-            $pdo->query("SELECT 1 FROM `vistas` WHERE `modulo_id` > 0 LIMIT 1");
-            $pdo->query("SELECT 1 FROM `config_dias_cierre` LIMIT 1");
-            $pdo->query("SELECT 1 FROM `personal_medicamentos` LIMIT 1");
-            $_SESSION['bd_lista_ok'] = 1;
-        }
+        $pdo->query("SELECT 1 FROM `usuario` LIMIT 1");
+        $pdo->query("SELECT 1 FROM `vistas` WHERE `modulo_id` > 0 LIMIT 1");
+        $pdo->query("SELECT 1 FROM `config_dias_cierre` LIMIT 1");
+        $pdo->query("SELECT 1 FROM `personal_medicamentos` LIMIT 1");
     } catch (PDOException $e) {
         $stTablas = $pdo->prepare("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?");
         $stTablas->execute([$dbname]);
@@ -150,30 +147,47 @@ try {
     }
 
     if ($necesitaInstalar) {
+        @set_time_limit(0); // Evita el corte de los 120 segundos
+        @ignore_user_abort(true);
+
         $rutaCrudSql = dirname(__DIR__) . '/crud.sql';
-        ejecutarArchivoSQL($pdo, $rutaCrudSql);
+        $pdo->exec("SET FOREIGN_KEY_CHECKS = 0; SET UNIQUE_CHECKS = 0;");
+        try {
+            ejecutarArchivoSQL($pdo, $rutaCrudSql);
+        } finally {
+            try { $pdo->exec("SET UNIQUE_CHECKS = 1; SET FOREIGN_KEY_CHECKS = 1;"); } catch (Throwable $ignore) {}
+        }
         $pdo->exec("USE `$dbname`");
-        $_SESSION['bd_lista_ok'] = 1;
-        unset($_SESSION['bcrypt_seed_checked']);
+
+        // Limpiar variables de sesión previas si la BD fue reinstalada desde cero
+        unset(
+            $_SESSION['bd_lista_ok'],
+            $_SESSION['bcrypt_seed_checked'],
+            $_SESSION['admin_id'],
+            $_SESSION['admin_user'],
+            $_SESSION['admin_email'],
+            $_SESSION['rol_id'],
+            $_SESSION['rol_nombre'],
+            $_SESSION['session_token']
+        );
     }
 
     $pdo->exec("SET time_zone = '-04:00'");
 
-    // Convertir marcadores __PENDING_BCRYPT__ de crud.sql a hashes BCRYPT reales
-    if (empty($_SESSION['bcrypt_seed_checked'])) {
-        $pendientesBcrypt = $pdo->query("SELECT id, nombre FROM `usuario` WHERE `password_hash` = '__PENDING_BCRYPT__'")->fetchAll();
-        if (!empty($pendientesBcrypt)) {
-            $clavesDefault = ['admin' => 'admin123', 'gestor' => 'gestor123', 'operador' => 'operador123'];
-            $stUpdHash = $pdo->prepare("UPDATE `usuario` SET `password_hash` = ? WHERE `id` = ?");
-            foreach ($pendientesBcrypt as $pb) {
-                $clavePlana = $clavesDefault[strtolower($pb['nombre'])] ?? 'admin123';
-                $stUpdHash->execute([password_hash($clavePlana, PASSWORD_BCRYPT), $pb['id']]);
-            }
+    // Convertir marcadores __PENDING_BCRYPT__ (de crud.sql o demoMulti) a hashes BCRYPT reales
+    $pendientesBcrypt = $pdo->query("SELECT id, nombre FROM `usuario` WHERE `password_hash` = '__PENDING_BCRYPT__'")->fetchAll();
+    if (!empty($pendientesBcrypt)) {
+        $clavesDefault = ['admin' => 'admin123', 'gestor' => 'gestor123', 'operador' => 'operador123'];
+        $stUpdHash = $pdo->prepare("UPDATE `usuario` SET `password_hash` = ? WHERE `id` = ?");
+        foreach ($pendientesBcrypt as $pb) {
+            $clavePlana = $clavesDefault[strtolower($pb['nombre'])] ?? 'admin123';
+            $stUpdHash->execute([password_hash($clavePlana, PASSWORD_BCRYPT), $pb['id']]);
         }
+    }
         $_SESSION['bcrypt_seed_checked'] = 1;
     }
 
-} catch (Throwable $e) {
+catch (Throwable $e) {
     die("<div style='padding:20px; background:#f8d7da; color:#721c24; border-radius:8px; font-family:sans-serif;'>
             <h3>⚠️ Error Crítico de Base de Datos:</h3>
             <p>" . htmlspecialchars($e->getMessage()) . "</p>
