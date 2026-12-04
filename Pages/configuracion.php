@@ -588,7 +588,7 @@ include '../Includes/sidebar.php';
                             <?= campoCSRF() ?>
                             <input type="hidden" name="tipo_importacion" value="json_restore">
                             <input type="file" name="archivo_json" class="form-control flex-grow-1" accept=".json" required>
-                            <button type="submit" class="btn btn-warning fw-bold text-dark text-nowrap"><i class="bi bi-arrow-repeat me-1"></i> Iniciar Restauración</button>
+                            <button type="submit" class="btn btn-warning w-100 fw-bold"><i class="bi bi-arrow-repeat me-1"></i> Iniciar Restauración</button>
                         </form>
                     </div>
                 </div>
