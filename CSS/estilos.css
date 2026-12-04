@@ -113,7 +113,9 @@ body.has-wallpaper .modal-content {
    SIDEBAR RESPONSIVO (OFFCANVAS < 992px / COLAPSABLE ICONOS >= 992px)
    ========================================================================= */
 #sidebar-wrapper {
-    background: var(--color-sidebar);
+    background: var(--color-sidebar) !important;
+    background-color: transparent !important;
+    --bs-offcanvas-bg: transparent !important;
     color: #fff;
     transition: width 0.25s ease;
 }

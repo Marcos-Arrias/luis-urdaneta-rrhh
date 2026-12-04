@@ -574,50 +574,9 @@ include '../Includes/sidebar.php';
                 </div>
             </div>
 
-            <div class="col-lg-6">
-                <div class="card shadow-sm border-0 h-100 border-top border-4 border-primary">
-                    <div class="card-body p-4">
-                        <h5 class="fw-bold text-primary"><i class="bi bi-folder-plus me-2"></i>Subir Documento a un Trabajador</h5>
-                        <p class="small text-muted mb-3">Guarda fotos o archivos escaneados directamente en el expediente de una persona.</p>
-                        <div class="alert alert-primary bg-primary-subtle text-primary-emphasis border-0 small mb-3">
-                            <strong><i class="bi bi-shield-check me-1"></i> Guardado Organizado:</strong>
-                            <ul class="mb-0 ps-3 mt-1">
-                                <li>Formatos permitidos: <code>JPG, PNG, PDF, WEBP, DOC, DOCX, XLS, XLSX</code>.</li>
-                                <li>Se cifra en la carpeta <code>documentos/</code> y aparece automáticamente en el Archivo Digital.</li>
-                            </ul>
-                        </div>
-                        <form action="../PHP/importar.php" method="POST" enctype="multipart/form-data">
-                            <?= campoCSRF() ?>
-                            <input type="hidden" name="tipo_importacion" value="documento_personal">
-                            <div class="row g-2 mb-2">
-                                <div class="col-md-7">
-                                    <label class="form-label small fw-bold">Trabajador Destino:</label>
-                                    <select name="personal_id" class="form-select form-select-sm" required>
-                                        <option value="">Seleccione personal...</option>
-                                        <?php foreach ($personal_lista as $p): ?><option value="<?= (int)$p['id'] ?>">V-<?= htmlspecialchars($p['cedula']) ?> - <?= htmlspecialchars($p['nombre']) ?></option><?php endforeach; ?>
-                                    </select>
-                                </div>
-                                <div class="col-md-5">
-                                    <label class="form-label small fw-bold">Tipo de Documento:</label>
-                                    <select name="tipo_documento" class="form-select form-select-sm" required>
-                                        <option value="CED">Cédula</option><option value="FOT">Foto Carnet</option>
-                                        <option value="TIT">Título</option><option value="MED">Cert. Médico</option>
-                                        <option value="SOP">Reposo</option><option value="OTR">Otro</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="mb-3">
-                                <label class="form-label small fw-bold">Seleccionar Archivo:</label>
-                                <input type="file" name="archivo_adjunto" class="form-control form-control-sm" accept=".jpg,.jpeg,.png,.pdf,.webp,.doc,.docx,.xls,.xlsx" required>
-                            </div>
-                            <button type="submit" class="btn btn-primary w-100 fw-bold btn-sm"><i class="bi bi-upload me-1"></i> Guardar Archivo</button>
-                        </form>
-                    </div>
-                </div>
-            </div>
 
-            <div class="col-12">
-                <div class="card shadow-sm border-0 border-top border-4 border-warning bg-body-tertiary">
+            <div class="col-lg-6">
+                <div class="card shadow-sm border-0 h-100 border-top border-4 border-warning">
                     <div class="card-body p-4">
                         <h5 class="fw-bold mb-1 text-warning-emphasis"><i class="bi bi-database-fill-up me-2 text-warning"></i>Restaurar Copia de Seguridad (.JSON)</h5>
                         <p class="small text-muted mb-3">Recuperación completa de trabajadores junto con todos sus datos del expediente.</p>
